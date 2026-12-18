@@ -2,6 +2,7 @@ package fit.daft.app.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -54,10 +54,14 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import fit.daft.app.R
 import fit.daft.app.data.DaftPalette
+import fit.daft.app.data.NostrRelayEntity
 import fit.daft.app.data.RiderProfile
 import fit.daft.app.data.ThemeMode
+import fit.daft.app.nostr.NostrIdentityState
+import fit.daft.app.phonelink.PhoneLinkState
 import fit.daft.app.sensors.BleConnectionState
 import fit.daft.app.sensors.ScannedSensor
+import fit.daft.app.sync.ConnectorStatusState
 import fit.daft.app.ui.components.DaftCard
 import fit.daft.app.ui.theme.LocalDaftColors
 import fit.daft.app.ui.theme.daftColorsFor
@@ -67,6 +71,10 @@ fun SettingsScreen(
     profile: RiderProfile,
     ble: BleConnectionState,
     simulatorEnabled: Boolean,
+    connectors: ConnectorStatusState,
+    nostrIdentity: NostrIdentityState,
+    nostrRelays: List<NostrRelayEntity>,
+    phoneLink: PhoneLinkState,
     onBack: () -> Unit,
     onUpdateProfile: ((RiderProfile) -> RiderProfile) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
@@ -76,6 +84,23 @@ fun SettingsScreen(
     onConnectSensor: (ScannedSensor) -> Unit,
     onDisconnectSensors: () -> Unit,
     onToggleSimulator: () -> Unit,
+    onConnectStrava: () -> Unit,
+    onSyncStrava: () -> Unit,
+    onDisconnectStrava: () -> Unit,
+    onConnectIntervals: () -> Unit,
+    onSyncIntervals: () -> Unit,
+    onDisconnectIntervals: () -> Unit,
+    onGenerateNostr: () -> Unit,
+    onImportNsec: (String) -> Unit,
+    onExportNsec: () -> String?,
+    onClearNostr: () -> Unit,
+    onAddRelay: (String) -> Unit,
+    onRemoveRelay: (String) -> Unit,
+    onExportEncryptedBackup: (Uri) -> Unit,
+    onImportEncryptedBackup: (Uri) -> Unit,
+    onPublishBackupToRelays: () -> Unit,
+    onTogglePhoneLink: () -> Unit,
+    onShowToast: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalDaftColors.current
@@ -136,9 +161,49 @@ fun SettingsScreen(
                 }
                 Column {
                     Text("Settings", style = MaterialTheme.typography.headlineLarge, color = colors.ink)
-                    Text("Local-first · all rider data stays on device", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+                    Text("Local-first · OAuth sync · Nostr relays · PhoneLink", style = MaterialTheme.typography.labelMedium, color = colors.muted)
                 }
             }
+        }
+
+        // Connected Services (Strava & Intervals.icu OAuth)
+        item {
+            ConnectedServicesCard(
+                connectors = connectors,
+                onConnectStrava = onConnectStrava,
+                onSyncStrava = onSyncStrava,
+                onDisconnectStrava = onDisconnectStrava,
+                onConnectIntervals = onConnectIntervals,
+                onSyncIntervals = onSyncIntervals,
+                onDisconnectIntervals = onDisconnectIntervals,
+            )
+        }
+
+        // Nostr Identity, Live Relays & Encrypted Backup
+        item {
+            NostrAndBackupCard(
+                identity = nostrIdentity,
+                relays = nostrRelays,
+                onGenerateIdentity = onGenerateNostr,
+                onImportNsec = onImportNsec,
+                onExportNsec = onExportNsec,
+                onClearIdentity = onClearNostr,
+                onAddRelay = onAddRelay,
+                onRemoveRelay = onRemoveRelay,
+                onExportEncryptedBackup = onExportEncryptedBackup,
+                onImportEncryptedBackup = onImportEncryptedBackup,
+                onPublishBackupToRelays = onPublishBackupToRelays,
+                onCopiedToast = onShowToast,
+            )
+        }
+
+        // PhoneLink Wi-Fi Companion Server
+        item {
+            PhoneLinkCompanionCard(
+                phoneLink = phoneLink,
+                onTogglePhoneLink = onTogglePhoneLink,
+                onCopiedToast = onShowToast,
+            )
         }
 
         // Bluetooth LE Sensors & Simulator
@@ -324,7 +389,7 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Use fitted CP & W′ for W′bal", style = MaterialTheme.typography.titleMedium, color = colors.ink)
-                        Text("Automatically feed 90-day Critical Power fit into live W′bal tracking", style = MaterialTheme.typography.bodyMedium, color = colors.muted)
+                        Text("Feed 90-day Critical Power fit into live W′bal tracking", style = MaterialTheme.typography.bodyMedium, color = colors.muted)
                     }
                     Switch(
                         checked = profile.useModelCpForWBal,
@@ -359,6 +424,7 @@ fun SettingsScreen(
                                 restingHr = restHrInput.toIntOrNull() ?: cur.restingHr,
                             )
                         }
+                        onShowToast("Saved rider profile")
                     },
                     modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_profile_button"),
                     shape = RoundedCornerShape(4.dp),

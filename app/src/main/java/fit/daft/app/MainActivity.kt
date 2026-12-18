@@ -1,5 +1,7 @@
 package fit.daft.app
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -51,11 +53,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -103,17 +106,33 @@ private data class TopNavItem(
 )
 
 class MainActivity : ComponentActivity() {
+    private lateinit var vm: DaftViewModel
+
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        vm = ViewModelProvider(this)[DaftViewModel::class.java]
+        handleOAuthIntent(intent)
         setContent {
             val windowSize = calculateWindowSizeClass(this)
-            val vm: DaftViewModel = viewModel()
             DaftAppRoot(
                 vm = vm,
                 useNavRail = windowSize.widthSizeClass != WindowWidthSizeClass.Compact,
             )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOAuthIntent(intent)
+    }
+
+    private fun handleOAuthIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme.equals("daftfit", ignoreCase = true) && data.host.equals("oauth", ignoreCase = true)) {
+            vm.handleOAuthCallback(data)
         }
     }
 }
@@ -126,6 +145,29 @@ fun DaftAppRoot(
     val overview by vm.overview.collectAsStateWithLifecycle()
     val liveRide by vm.liveRide.collectAsStateWithLifecycle()
     val ble by vm.bleState.collectAsStateWithLifecycle()
+    val gps by vm.gpsState.collectAsStateWithLifecycle()
+    val connectors by vm.connectorsState.collectAsStateWithLifecycle()
+    val nostrIdentity by vm.nostrIdentity.collectAsStateWithLifecycle()
+    val nostrFollows by vm.nostrFollows.collectAsStateWithLifecycle()
+    val nostrFeed by vm.nostrFeed.collectAsStateWithLifecycle()
+    val nostrRelays by vm.nostrRelays.collectAsStateWithLifecycle()
+    val phoneLink by vm.phoneLinkState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    fun openOAuthBrowser(uriResult: Result<Uri>) {
+        uriResult.fold(
+            onSuccess = { uri ->
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                }.onFailure {
+                    vm.showToast("No browser available to complete OAuth sign-in")
+                }
+            },
+            onFailure = { e ->
+                vm.showToast(e.message ?: "Unable to start OAuth sign-in")
+            },
+        )
+    }
 
     DaftFitTheme(
         themeMode = overview.profile.themeMode,
@@ -272,12 +314,17 @@ fun DaftAppRoot(
                                     ride = liveRide,
                                     overview = overview,
                                     ble = ble,
+                                    gps = gps,
+                                    ttsEnabled = overview.profile.ttsEnabled,
+                                    phoneLinkActive = phoneLink.running,
                                     onStartResume = vm::startOrResumeRide,
                                     onPause = vm::pauseRide,
                                     onLap = vm::markLap,
                                     onFinishSave = vm::finishAndSaveRide,
                                     onDiscard = vm::discardRide,
                                     onToggleSim = vm::toggleSimulator,
+                                    onToggleGps = vm::toggleGps,
+                                    onToggleTts = vm::toggleTts,
                                     onModeChange = vm::setTrainerMode,
                                     onToggleLock = vm::toggleModeLock,
                                     onAdjustTarget = vm::adjustTarget,
@@ -294,12 +341,19 @@ fun DaftAppRoot(
                             composable<FeedRoute> {
                                 FeedScreen(
                                     overview = overview,
+                                    nostrIdentity = nostrIdentity,
+                                    nostrFollows = nostrFollows,
+                                    nostrFeed = nostrFeed,
                                     onOpenRideDetail = { rideId -> navController.navigate(RideAnalysisRoute(rideId)) },
                                     onLoadWorkout = { workout, planId ->
                                         vm.loadWorkoutOnRide(workout, planId)
                                         navigateTopLevel(RideRoute)
                                     },
                                     onLogHealth = vm::logHealthDay,
+                                    onImportRideUri = vm::importRideFromUri,
+                                    onFollowNpub = vm::followNpub,
+                                    onUnfollow = vm::unfollowPubkey,
+                                    onRefreshFollowing = vm::refreshFollowingFeed,
                                     onStartRideNow = { navigateTopLevel(RideRoute) },
                                     onOpenSettings = { navController.navigate(SettingsRoute) },
                                 )
@@ -308,6 +362,8 @@ fun DaftAppRoot(
                             composable<PlanRoute> {
                                 PlanScreen(
                                     overview = overview,
+                                    intervalsConnected = connectors.intervalsConnected,
+                                    isSyncing = connectors.isSyncing,
                                     onLoadWorkout = { workout, planId ->
                                         vm.loadWorkoutOnRide(workout, planId)
                                         navigateTopLevel(RideRoute)
@@ -316,6 +372,9 @@ fun DaftAppRoot(
                                     onDeletePlan = vm::deletePlannedWorkout,
                                     onSaveCustomWorkout = vm::saveCustomWorkout,
                                     onDeleteCustomWorkout = vm::deleteCustomWorkout,
+                                    onSyncIntervals = vm::syncIntervals,
+                                    onImportZwoUri = vm::importWorkoutZwoFromUri,
+                                    onExportZwoUri = vm::exportWorkoutZwoToUri,
                                     onOpenRideDetail = { rideId -> navController.navigate(RideAnalysisRoute(rideId)) },
                                     onOpenSettings = { navController.navigate(SettingsRoute) },
                                 )
@@ -338,6 +397,10 @@ fun DaftAppRoot(
                                     profile = overview.profile,
                                     ble = ble,
                                     simulatorEnabled = liveRide.simulatorEnabled,
+                                    connectors = connectors,
+                                    nostrIdentity = nostrIdentity,
+                                    nostrRelays = nostrRelays,
+                                    phoneLink = phoneLink,
                                     onBack = { navController.popBackStack() },
                                     onUpdateProfile = vm::updateProfile,
                                     onThemeModeChange = vm::updateThemeMode,
@@ -347,6 +410,23 @@ fun DaftAppRoot(
                                     onConnectSensor = vm::connectSensor,
                                     onDisconnectSensors = vm::disconnectSensors,
                                     onToggleSimulator = vm::toggleSimulator,
+                                    onConnectStrava = { openOAuthBrowser(vm.buildStravaAuthUri()) },
+                                    onSyncStrava = vm::syncStrava,
+                                    onDisconnectStrava = vm::disconnectStrava,
+                                    onConnectIntervals = { openOAuthBrowser(vm.buildIntervalsAuthUri()) },
+                                    onSyncIntervals = vm::syncIntervals,
+                                    onDisconnectIntervals = vm::disconnectIntervals,
+                                    onGenerateNostr = vm::generateNostrIdentity,
+                                    onImportNsec = vm::importNostrNsec,
+                                    onExportNsec = vm::exportNostrNsec,
+                                    onClearNostr = vm::clearNostrIdentity,
+                                    onAddRelay = vm::addNostrRelay,
+                                    onRemoveRelay = vm::removeNostrRelay,
+                                    onExportEncryptedBackup = vm::exportEncryptedBackupToUri,
+                                    onImportEncryptedBackup = vm::importEncryptedBackupFromUri,
+                                    onPublishBackupToRelays = vm::publishEncryptedBackupToRelays,
+                                    onTogglePhoneLink = vm::togglePhoneLink,
+                                    onShowToast = vm::showToast,
                                 )
                             }
 
@@ -358,8 +438,14 @@ fun DaftAppRoot(
                                     ride = rideRecord,
                                     ftp = overview.profile.ftp,
                                     weightKg = overview.profile.weightKg,
+                                    connectors = connectors,
                                     onBack = { navController.popBackStack() },
                                     onSaveFeedback = { rpe, notes -> vm.updateRideFeedback(route.rideId, rpe, notes) },
+                                    onExportFit = { uri -> vm.exportRideToUri(route.rideId, uri, "fit") },
+                                    onExportGpx = { uri -> vm.exportRideToUri(route.rideId, uri, "gpx") },
+                                    onUploadStrava = { vm.uploadRideToStrava(route.rideId) },
+                                    onUploadIntervals = { vm.uploadRideToIntervals(route.rideId) },
+                                    onShareNostr = { vm.shareRideToNostr(route.rideId) },
                                     onDelete = {
                                         vm.deleteRide(route.rideId)
                                         navController.popBackStack()

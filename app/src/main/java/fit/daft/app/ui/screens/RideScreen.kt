@@ -1,5 +1,10 @@
 package fit.daft.app.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -29,14 +34,19 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsBike
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.GpsOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VoiceOverOff
+import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -61,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -68,11 +79,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import fit.daft.app.R
 import fit.daft.app.domain.CueLevel
 import fit.daft.app.domain.ReadinessState
 import fit.daft.app.domain.powerZoneFor
 import fit.daft.app.sensors.BleConnectionState
+import fit.daft.app.sensors.GpsTelemetryState
 import fit.daft.app.sensors.TrainerMode
 import fit.daft.app.ui.LiveRideState
 import fit.daft.app.ui.TrainingOverviewState
@@ -91,12 +104,17 @@ fun RideScreen(
     ride: LiveRideState,
     overview: TrainingOverviewState,
     ble: BleConnectionState,
+    gps: GpsTelemetryState,
+    ttsEnabled: Boolean,
+    phoneLinkActive: Boolean,
     onStartResume: () -> Unit,
     onPause: () -> Unit,
     onLap: () -> Unit,
     onFinishSave: () -> Unit,
     onDiscard: () -> Unit,
     onToggleSim: () -> Unit,
+    onToggleGps: (Boolean) -> Unit,
+    onToggleTts: (Boolean) -> Unit,
     onModeChange: (TrainerMode) -> Unit,
     onToggleLock: () -> Unit,
     onAdjustTarget: (Int) -> Unit,
@@ -110,11 +128,60 @@ fun RideScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalDaftColors.current
+    val context = LocalContext.current
     val ftp = overview.profile.ftp
     val weight = overview.profile.weightKg
     var rideTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Ride, 1 = Big Numbers, 2 = Analytics
     var showTrainerPanel by rememberSaveable { mutableStateOf(false) }
     var use3sPower by rememberSaveable { mutableStateOf(true) }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        val granted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) onToggleGps(true)
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        // Start ride regardless so riders who decline notifications can still record normally.
+        onStartResume()
+    }
+
+    fun handleGpsToggle() {
+        if (gps.enabled) {
+            onToggleGps(false)
+        } else {
+            val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+            val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+            if (hasFine || hasCoarse) {
+                onToggleGps(true)
+            } else {
+                locationPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun handleStartOrResume() {
+        if (ride.status == WatchStatus.IDLE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val hasNotif = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!hasNotif) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        onStartResume()
+    }
 
     val displayedPower = if (use3sPower) ride.power3s else ride.power1s
     val activeZone = powerZoneFor(displayedPower, ftp)
@@ -143,6 +210,104 @@ fun RideScreen(
                     onToggleSim = onToggleSim,
                     onOpenSettings = onOpenSettings,
                 )
+            }
+
+            // Outdoor GPS, Voice Cues & PhoneLink LAN quick status strip
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        onClick = ::handleGpsToggle,
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("gps_toggle_chip"),
+                        shape = RoundedCornerShape(4.dp),
+                        color = if (gps.enabled) colors.good.copy(alpha = 0.16f) else colors.surface,
+                        border = BorderStroke(1.dp, if (gps.enabled) colors.good else colors.line),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (gps.enabled) Icons.Default.GpsFixed else Icons.Default.GpsOff,
+                                contentDescription = stringResource(R.string.cd_gps),
+                                tint = if (gps.enabled) colors.good else colors.muted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = when {
+                                    gps.enabled && gps.hasFix -> "GPS FIX" + if (gps.elevationGainM > 0) " ▲${gps.elevationGainM}m" else ""
+                                    gps.enabled -> "GPS SEARCH…"
+                                    else -> "GPS OFF"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (gps.enabled) colors.good else colors.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = { onToggleTts(!ttsEnabled) },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("tts_toggle_chip"),
+                        shape = RoundedCornerShape(4.dp),
+                        color = if (ttsEnabled) colors.accent.copy(alpha = 0.14f) else colors.surface,
+                        border = BorderStroke(1.dp, if (ttsEnabled) colors.accent else colors.line),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (ttsEnabled) Icons.Default.RecordVoiceOver else Icons.Default.VoiceOverOff,
+                                contentDescription = stringResource(R.string.cd_tts),
+                                tint = if (ttsEnabled) colors.accent else colors.muted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (ttsEnabled) "VOICE ON" else "VOICE OFF",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (ttsEnabled) colors.accent else colors.muted,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    if (phoneLinkActive) {
+                        Surface(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.height(48.dp).testTag("phonelink_active_chip"),
+                            shape = RoundedCornerShape(4.dp),
+                            color = colors.good.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, colors.good),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.WifiTethering,
+                                    contentDescription = stringResource(R.string.cd_phonelink),
+                                    tint = colors.good,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "LAN",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.good,
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Expandable Trainer ERG / Resistance / Slope control panel
@@ -486,7 +651,7 @@ fun RideScreen(
         // Floating Ride Controls Dock
         RideControlDock(
             status = ride.status,
-            onStartResume = onStartResume,
+            onStartResume = ::handleStartOrResume,
             onPause = onPause,
             onLap = onLap,
             onFinishSave = onFinishSave,

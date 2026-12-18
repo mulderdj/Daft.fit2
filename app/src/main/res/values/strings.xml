@@ -21,4 +21,13 @@
     <string name="cd_dec_target">Decrease target</string>
     <string name="cd_inc_target">Increase target</string>
     <string name="cd_daft_mark">DAFT.fit brand mark</string>
+    <string name="cd_gps">Toggle outdoor GPS tracking</string>
+    <string name="cd_tts">Toggle spoken voice cues</string>
+    <string name="cd_import">Import file</string>
+    <string name="cd_export">Export file</string>
+    <string name="cd_sync">Sync with connected services</string>
+    <string name="cd_share_nostr">Share ride to Nostr relays</string>
+    <string name="cd_copy">Copy to clipboard</string>
+    <string name="cd_refresh">Refresh feed</string>
+    <string name="cd_phonelink">PhoneLink Wi-Fi companion</string>
 </resources>

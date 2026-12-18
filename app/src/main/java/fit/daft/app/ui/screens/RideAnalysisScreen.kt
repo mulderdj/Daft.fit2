@@ -1,5 +1,8 @@
 package fit.daft.app.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -13,15 +16,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -41,6 +50,7 @@ import fit.daft.app.data.decodeBestWatts
 import fit.daft.app.data.decodeIntCsv
 import fit.daft.app.domain.PowerZone
 import fit.daft.app.domain.ZoneAllocation
+import fit.daft.app.sync.ConnectorStatusState
 import fit.daft.app.ui.components.DaftCard
 import fit.daft.app.ui.components.LiveRideTelemetryCanvas
 import fit.daft.app.ui.components.MetricTile
@@ -54,8 +64,14 @@ fun RideAnalysisScreen(
     ride: RideRecordEntity?,
     ftp: Int,
     weightKg: Double,
+    connectors: ConnectorStatusState,
     onBack: () -> Unit,
     onSaveFeedback: (rpe: Int?, notes: String) -> Unit,
+    onExportFit: (Uri) -> Unit,
+    onExportGpx: (Uri) -> Unit,
+    onUploadStrava: () -> Unit,
+    onUploadIntervals: () -> Unit,
+    onShareNostr: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -66,6 +82,14 @@ fun RideAnalysisScreen(
         }
         return
     }
+
+    val exportFitLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri -> uri?.let(onExportFit) }
+
+    val exportGpxLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/gpx+xml"),
+    ) { uri -> uri?.let(onExportGpx) }
 
     val powerTrace = remember(ride.powerTraceCsv) { decodeIntCsv(ride.powerTraceCsv) }
     val hrTrace = remember(ride.hrTraceCsv) { decodeIntCsv(ride.hrTraceCsv) }
@@ -80,6 +104,10 @@ fun RideAnalysisScreen(
 
     var selectedRpe by remember(ride.id, ride.rpe) { mutableStateOf(ride.rpe) }
     var notes by remember(ride.id, ride.notes) { mutableStateOf(ride.notes) }
+
+    val slug = remember(ride.name, ride.dayIso) {
+        "${ride.dayIso}-${ride.name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')}"
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize().background(colors.bg),
@@ -98,11 +126,77 @@ fun RideAnalysisScreen(
                     }
                     Column {
                         Text(ride.name, style = MaterialTheme.typography.headlineMedium, color = colors.ink)
-                        Text("${ride.dayIso} · ${formatDuration(ride.durationSec)} · ${"%.1f".format(ride.distanceKm)} km", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+                        val elevPart = if (ride.elevationGainM > 0) " · ▲ ${ride.elevationGainM}m" else ""
+                        Text(
+                            "${ride.dayIso} · ${formatDuration(ride.durationSec)} · ${"%.1f".format(ride.distanceKm)} km$elevPart",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.muted,
+                        )
                     }
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.testTag("analysis_delete_button")) {
                     Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.cd_delete), tint = colors.danger)
+                }
+            }
+        }
+
+        // Export, Sync & Nostr Share Actions
+        item {
+            DaftCard {
+                Text("EXPORT, SYNC & SHARE", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { exportFitLauncher.launch("$slug.fit") },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("export_fit_button"),
+                        shape = RoundedCornerShape(4.dp),
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("FIT", style = MaterialTheme.typography.labelLarge)
+                    }
+                    OutlinedButton(
+                        onClick = { exportGpxLauncher.launch("$slug.gpx") },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("export_gpx_button"),
+                        shape = RoundedCornerShape(4.dp),
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("GPX", style = MaterialTheme.typography.labelLarge)
+                    }
+                    Button(
+                        onClick = onShareNostr,
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("share_nostr_button"),
+                        shape = RoundedCornerShape(4.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = stringResource(R.string.cd_share_nostr), modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (ride.nostrEventId != null) "SHARED" else "NOSTR", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onUploadStrava,
+                        enabled = connectors.stravaConnected,
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("upload_strava_button"),
+                        shape = RoundedCornerShape(4.dp),
+                    ) {
+                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (ride.stravaActivityId != null) "STRAVA ✓" else "STRAVA", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = onUploadIntervals,
+                        enabled = connectors.intervalsConnected,
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("upload_intervals_button"),
+                        shape = RoundedCornerShape(4.dp),
+                    ) {
+                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (ride.intervalsActivityId != null) "INTERVALS ✓" else "INTERVALS", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
         }

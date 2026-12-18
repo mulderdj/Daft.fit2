@@ -1,11 +1,17 @@
 package fit.daft.app.ui
 
 import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import fit.daft.app.audio.TtsCueEngine
 import fit.daft.app.data.DaftDatabase
 import fit.daft.app.data.DaftPalette
 import fit.daft.app.data.DaftRepository
+import fit.daft.app.data.NostrFeedEventEntity
+import fit.daft.app.data.NostrFollowEntity
+import fit.daft.app.data.NostrRelayEntity
 import fit.daft.app.data.PlannedWorkoutEntity
 import fit.daft.app.data.RideRecordEntity
 import fit.daft.app.data.RiderProfile
@@ -14,6 +20,7 @@ import fit.daft.app.data.UserPreferencesRepository
 import fit.daft.app.data.decodeBestWatts
 import fit.daft.app.data.downsampleInts
 import fit.daft.app.data.encodeBestWatts
+import fit.daft.app.data.encodeGpsTrack
 import fit.daft.app.domain.ActiveStepInfo
 import fit.daft.app.domain.CpFitResult
 import fit.daft.app.domain.DailyLoadInput
@@ -32,11 +39,25 @@ import fit.daft.app.domain.TelemetrySample
 import fit.daft.app.domain.TrainingLoadEngine
 import fit.daft.app.domain.WorkoutLibrary
 import fit.daft.app.domain.WorkoutStep
+import fit.daft.app.files.WorkoutAndRideCodecs
+import fit.daft.app.nostr.NostrCrypto
+import fit.daft.app.nostr.NostrIdentityState
+import fit.daft.app.nostr.NostrRelayManager
+import fit.daft.app.phonelink.PhoneLinkServer
+import fit.daft.app.phonelink.PhoneLinkState
+import fit.daft.app.phonelink.PhoneLinkTelemetrySnapshot
+import fit.daft.app.security.KeystoreVault
 import fit.daft.app.sensors.BleConnectionState
 import fit.daft.app.sensors.BleSensorManager
+import fit.daft.app.sensors.GpsTelemetryState
+import fit.daft.app.sensors.GpsTracker
 import fit.daft.app.sensors.RideSimulator
 import fit.daft.app.sensors.ScannedSensor
 import fit.daft.app.sensors.TrainerMode
+import fit.daft.app.service.RideForegroundService
+import fit.daft.app.sync.ConnectorStatusState
+import fit.daft.app.sync.ConnectorsManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +69,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -68,6 +90,7 @@ data class LiveRideState(
     val cadence: Int = 0,
     val speedKmh: Double = 0.0,
     val distanceKm: Double = 0.0,
+    val elevationGainM: Int = 0,
     val elapsedSec: Int = 0,
     val lapCount: Int = 1,
     val activeWorkout: StructuredWorkout? = null,
@@ -98,18 +121,53 @@ data class TrainingOverviewState(
 )
 
 class DaftViewModel(application: Application) : AndroidViewModel(application) {
-    private val db = DaftDatabase.getInstance(application)
-    private val prefs = UserPreferencesRepository(application)
+    private val appContext = application.applicationContext
+    private val db = DaftDatabase.getInstance(appContext)
+    private val prefs = UserPreferencesRepository(appContext)
     private val repository = DaftRepository(db, prefs)
+    private val vault = KeystoreVault(appContext)
 
-    val bleManager = BleSensorManager(application)
+    val bleManager = BleSensorManager(appContext)
     val bleState: StateFlow<BleConnectionState> = bleManager.state
+
+    val gpsTracker = GpsTracker(appContext)
+    val gpsState: StateFlow<GpsTelemetryState> = gpsTracker.state
+
+    private val ttsEngine = TtsCueEngine(appContext)
+    private val connectors = ConnectorsManager(vault)
+    val connectorsState: StateFlow<ConnectorStatusState> = connectors.status
+
+    private val nostrManager = NostrRelayManager(vault)
+    val nostrIdentity: StateFlow<NostrIdentityState> = nostrManager.identity
+
+    val nostrFollows: StateFlow<List<NostrFollowEntity>> = repository.nostrFollows.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList(),
+    )
+    val nostrFeed: StateFlow<List<NostrFeedEventEntity>> = repository.nostrFeedEvents.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList(),
+    )
+    val nostrRelays: StateFlow<List<NostrRelayEntity>> = repository.nostrRelays.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList(),
+    )
 
     private val simulator = RideSimulator()
     private val stats = SessionStats()
 
     private val _liveRide = MutableStateFlow(LiveRideState())
     val liveRide: StateFlow<LiveRideState> = _liveRide.asStateFlow()
+
+    private val phoneLinkServer = PhoneLinkServer(
+        scope = viewModelScope,
+        telemetryProvider = { buildPhoneLinkSnapshot() },
+        onCommand = { cmd -> handlePhoneLinkCommand(cmd) },
+    )
+    val phoneLinkState: StateFlow<PhoneLinkState> = phoneLinkServer.state
 
     val overview: StateFlow<TrainingOverviewState> = combine(
         repository.profile,
@@ -170,12 +228,13 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
     private var tickerJob: Job? = null
     private var distanceMeters = 0.0
     private val last3sPower = ArrayDeque<Int>(4)
+    private var lastSpokenStepIndex = -1
 
     init {
         startTelemetryLoop()
+        viewModelScope.launch { repository.ensureDefaultRelays() }
         viewModelScope.launch {
             overview.collect { ov ->
-                // Auto-select today's uncompleted planned workout when idle and no workout picked
                 val cur = _liveRide.value
                 if (cur.status == WatchStatus.IDLE && cur.activeWorkout == null) {
                     val todayIso = LocalDate.now().toString()
@@ -213,6 +272,7 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
         val ride = _liveRide.value
         val profile = overview.value.profile
         val ble = bleState.value
+        val gps = gpsState.value
 
         val workout = ride.activeWorkout
         val nextElapsed = if (ride.status == WatchStatus.RUNNING) ride.elapsedSec + 1 else ride.elapsedSec
@@ -234,6 +294,28 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // TTS spoken interval cues & countdowns
+        if (ride.status == WatchStatus.RUNNING && stepInfo != null && profile.ttsEnabled) {
+            if (stepInfo.stepIndex != lastSpokenStepIndex) {
+                lastSpokenStepIndex = stepInfo.stepIndex
+                val stepDurMin = (stepInfo.step.durationSec / 60.0).roundToInt().coerceAtLeast(1)
+                val cueMsg = buildString {
+                    if (!stepInfo.step.cue.isNullOrBlank()) {
+                        append(stepInfo.step.cue)
+                        append(". ")
+                    }
+                    if (stepInfo.step.isAllOutSim) {
+                        append("Free effort for $stepDurMin minutes.")
+                    } else {
+                        append("Target $activeTarget watts.")
+                    }
+                }
+                ttsEngine.speak(cueMsg, enabled = true)
+            } else if (stepInfo.remainingInStepSec in 1..3 && stepInfo.step.durationSec >= 15) {
+                ttsEngine.speak(stepInfo.remainingInStepSec.toString(), enabled = true)
+            }
+        }
+
         val telemetry = when {
             ble.trainerConnected || ble.hrConnected -> ble.telemetry
             ride.simulatorEnabled -> simulator.step(
@@ -252,14 +334,20 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
         val p1 = telemetry?.powerWatts ?: 0
         val hr = telemetry?.heartRateBpm ?: 0
         val cad = telemetry?.cadenceRpm ?: 0
-        val spdMps = telemetry?.speedMps ?: 0.0
+        val spdMps = if (gps.enabled && gps.hasFix) gps.speedMps else (telemetry?.speedMps ?: 0.0)
 
         last3sPower.addLast(p1)
         if (last3sPower.size > 3) last3sPower.removeFirst()
         val p3 = if (last3sPower.isNotEmpty()) last3sPower.average().roundToInt() else 0
 
         if (ride.status == WatchStatus.RUNNING) {
-            distanceMeters += spdMps
+            if (gps.enabled && gps.hasFix) {
+                distanceMeters = gps.distanceMeters
+                gpsTracker.recordPoint(nextElapsed)
+            } else {
+                distanceMeters += spdMps
+            }
+
             stats.push(
                 TelemetrySample(
                     power = p1,
@@ -277,6 +365,18 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
             val tList = stats.recentTargetSeries.takeLast(windowSize)
             val wbList = stats.recentWBalSeries.takeLast(windowSize).map { ((it / stats.wPrimeJ) * 100.0).roundToInt().coerceIn(0, 100) }
 
+            if (nextElapsed % 3 == 0) {
+                val mins = nextElapsed / 60
+                val secs = nextElapsed % 60
+                val body = "$p3 W · ${if (hr > 0) "$hr bpm · " else ""}%02d:%02d · %.1f km".format(mins, secs, distanceMeters / 1000.0)
+                RideForegroundService.startOrUpdate(
+                    context = appContext,
+                    title = ride.activeWorkout?.name ?: "DAFT.fit Live Ride",
+                    body = body,
+                    useGps = gps.enabled,
+                )
+            }
+
             _liveRide.update {
                 it.copy(
                     trainerMode = activeMode,
@@ -288,6 +388,7 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
                     cadence = cad,
                     speedKmh = spdMps * 3.6,
                     distanceKm = distanceMeters / 1000.0,
+                    elevationGainM = gps.elevationGainM,
                     elapsedSec = nextElapsed,
                     activeStep = stepInfo,
                     summary = summary,
@@ -305,6 +406,7 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
                     heartRate = hr,
                     cadence = cad,
                     speedKmh = spdMps * 3.6,
+                    elevationGainM = gps.elevationGainM,
                 )
             }
         }
@@ -321,21 +423,55 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleGps(enabled: Boolean) {
+        updateProfile { it.copy(gpsEnabled = enabled) }
+        if (enabled) {
+            gpsTracker.start()
+            showToast("Outdoor GPS enabled")
+        } else {
+            gpsTracker.stop()
+            showToast("Outdoor GPS disabled")
+        }
+    }
+
+    fun toggleTts(enabled: Boolean) {
+        updateProfile { it.copy(ttsEnabled = enabled) }
+        if (enabled) {
+            ttsEngine.speak("Voice cues enabled", enabled = true)
+            showToast("Voice cues enabled")
+        } else {
+            showToast("Voice cues muted")
+        }
+    }
+
     fun startOrResumeRide() {
         val cur = _liveRide.value
+        val profile = overview.value.profile
         if (cur.status == WatchStatus.IDLE) {
             stats.reset()
+            gpsTracker.resetSession()
+            if (profile.gpsEnabled && gpsTracker.hasLocationPermission() && !gpsState.value.enabled) {
+                gpsTracker.start()
+            }
             distanceMeters = 0.0
             last3sPower.clear()
-            // If no hardware trainer is connected, turn on simulator automatically so the rider can see live telemetry
-            val autoSim = !bleState.value.trainerConnected && !cur.simulatorEnabled
-            if (autoSim) simulator.reset(overview.value.profile.restingHr)
+            lastSpokenStepIndex = -1
+            val autoSim = !bleState.value.trainerConnected && !cur.simulatorEnabled && !gpsState.value.enabled
+            if (autoSim) simulator.reset(profile.restingHr)
+            RideForegroundService.startOrUpdate(
+                context = appContext,
+                title = cur.activeWorkout?.name ?: "DAFT.fit Live Ride",
+                body = "Recording live telemetry…",
+                useGps = gpsState.value.enabled,
+            )
+            ttsEngine.speak("Ride started", enabled = profile.ttsEnabled)
             _liveRide.update {
                 it.copy(
                     status = WatchStatus.RUNNING,
                     simulatorEnabled = it.simulatorEnabled || autoSim,
                     elapsedSec = 0,
                     distanceKm = 0.0,
+                    elevationGainM = 0,
                     lapCount = 1,
                     powerChart = emptyList(),
                     hrChart = emptyList(),
@@ -346,19 +482,23 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         } else if (cur.status == WatchStatus.PAUSED) {
+            ttsEngine.speak("Ride resumed", enabled = profile.ttsEnabled)
             _liveRide.update { it.copy(status = WatchStatus.RUNNING) }
         }
     }
 
     fun pauseRide() {
         if (_liveRide.value.status == WatchStatus.RUNNING) {
+            ttsEngine.speak("Ride paused", enabled = overview.value.profile.ttsEnabled)
             _liveRide.update { it.copy(status = WatchStatus.PAUSED) }
         }
     }
 
     fun markLap() {
         if (_liveRide.value.status != WatchStatus.IDLE) {
-            _liveRide.update { it.copy(lapCount = it.lapCount + 1, toastMessage = "Lap ${it.lapCount + 1} started") }
+            val nextLap = _liveRide.value.lapCount + 1
+            ttsEngine.speak("Lap $nextLap", enabled = overview.value.profile.ttsEnabled)
+            _liveRide.update { it.copy(lapCount = nextLap, toastMessage = "Lap $nextLap started") }
         }
     }
 
@@ -370,9 +510,12 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
             discardRide()
             return
         }
+        val trackSnapshot = gpsTracker.snapshotTrackPoints()
+        val elevGain = gpsState.value.elevationGainM
+        RideForegroundService.stop(appContext)
         viewModelScope.launch {
             val todayIso = LocalDate.now().toString()
-            val rideName = cur.activeWorkout?.name ?: "Free Ride"
+            val rideName = cur.activeWorkout?.name ?: if (trackSnapshot.isNotEmpty()) "Outdoor Ride" else "Free Ride"
             val entity = RideRecordEntity(
                 name = rideName,
                 dayIso = todayIso,
@@ -400,18 +543,24 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
                 wBalTraceCsv = downsampleInts(
                     stats.recentWBalSeries.map { ((it / stats.wPrimeJ) * 100.0).roundToInt().coerceIn(0, 100) },
                 ),
+                gpsTrackJson = encodeGpsTrack(trackSnapshot),
+                elevationGainM = elevGain,
             )
             val savedId = repository.saveRide(entity)
             cur.activePlanId?.let { planId ->
                 repository.markPlanCompleted(planId, savedId)
             }
             stats.reset()
+            gpsTracker.resetSession()
             distanceMeters = 0.0
+            lastSpokenStepIndex = -1
+            ttsEngine.speak("Ride saved", enabled = overview.value.profile.ttsEnabled)
             _liveRide.update {
                 it.copy(
                     status = WatchStatus.IDLE,
                     elapsedSec = 0,
                     distanceKm = 0.0,
+                    elevationGainM = 0,
                     lapCount = 1,
                     summary = SessionSummary(),
                     powerChart = emptyList(),
@@ -426,13 +575,17 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun discardRide() {
+        RideForegroundService.stop(appContext)
         stats.reset()
+        gpsTracker.resetSession()
         distanceMeters = 0.0
+        lastSpokenStepIndex = -1
         _liveRide.update {
             it.copy(
                 status = WatchStatus.IDLE,
                 elapsedSec = 0,
                 distanceKm = 0.0,
+                elevationGainM = 0,
                 lapCount = 1,
                 summary = SessionSummary(),
                 powerChart = emptyList(),
@@ -516,6 +669,10 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
         _liveRide.update { it.copy(readinessSuggestionDismissed = true) }
     }
 
+    fun showToast(msg: String) {
+        _liveRide.update { it.copy(toastMessage = msg) }
+    }
+
     fun clearToast() {
         _liveRide.update { it.copy(toastMessage = null) }
     }
@@ -533,7 +690,7 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
     fun scheduleWorkout(dayIso: String, workout: StructuredWorkout) {
         viewModelScope.launch {
             repository.scheduleWorkout(dayIso, workout)
-            _liveRide.update { it.copy(toastMessage = "Scheduled ${workout.name} on $dayIso") }
+            showToast("Scheduled ${workout.name} on $dayIso")
         }
     }
 
@@ -553,7 +710,7 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
         )
         viewModelScope.launch {
             repository.saveCustomWorkout(workout)
-            _liveRide.update { it.copy(toastMessage = "Saved custom workout: ${workout.name}") }
+            showToast("Saved custom workout: ${workout.name}")
         }
     }
 
@@ -572,7 +729,7 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
                     bodyBattery = bodyBattery,
                 ),
             )
-            _liveRide.update { it.copy(toastMessage = "Saved health metrics for $dayIso") }
+            showToast("Saved health metrics for $dayIso")
         }
     }
 
@@ -588,9 +745,386 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
     fun connectSensor(sensor: ScannedSensor) = bleManager.connect(sensor)
     fun disconnectSensors() = bleManager.disconnectAll()
 
+    // -------------------------------------------------------------------------
+    // FIT / GPX / ZWO File Import & Export (SAF)
+    // -------------------------------------------------------------------------
+
+    fun importRideFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val fileName = queryDisplayName(uri) ?: "Imported Ride"
+                    val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Could not open selected file")
+                    val profile = repository.getProfileOnce()
+                    val isFit = fileName.endsWith(".fit", ignoreCase = true) ||
+                        (bytes.size >= 12 && String(bytes, 8, 4, Charsets.US_ASCII) == ".FIT")
+                    val ride = if (isFit) {
+                        WorkoutAndRideCodecs.parseFit(bytes, fileName, profile.ftp, profile.weightKg, profile.wPrimeJ.toDouble())
+                    } else {
+                        WorkoutAndRideCodecs.parseGpx(
+                            String(bytes, Charsets.UTF_8),
+                            fileName,
+                            profile.ftp,
+                            profile.weightKg,
+                            profile.wPrimeJ.toDouble(),
+                        )
+                    }
+                    repository.saveRide(ride)
+                    ride
+                }
+            }
+            result.fold(
+                onSuccess = { r -> showToast("Imported ${r.name} (${r.tss.roundToInt()} TSS)") },
+                onFailure = { e -> showToast("Import failed: ${e.message}") },
+            )
+        }
+    }
+
+    fun exportRideToUri(rideId: Long, uri: Uri, format: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val ride = repository.getRideById(rideId) ?: error("Ride not found")
+                    val bytes = if (format.equals("fit", ignoreCase = true)) {
+                        WorkoutAndRideCodecs.exportFit(ride)
+                    } else {
+                        WorkoutAndRideCodecs.exportGpx(ride).toByteArray(Charsets.UTF_8)
+                    }
+                    appContext.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        ?: error("Could not write export file")
+                    "${ride.name}.${format.lowercase()}"
+                }
+            }
+            result.fold(
+                onSuccess = { fname -> showToast("Exported $fname") },
+                onFailure = { e -> showToast("Export failed: ${e.message}") },
+            )
+        }
+    }
+
+    fun importWorkoutZwoFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val fileName = queryDisplayName(uri) ?: "Imported Workout"
+                    val xml = appContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: error("Could not read ZWO file")
+                    val workout = WorkoutAndRideCodecs.parseZwo(xml, fileName)
+                    repository.saveCustomWorkout(workout)
+                    workout
+                }
+            }
+            result.fold(
+                onSuccess = { w -> showToast("Imported workout: ${w.name}") },
+                onFailure = { e -> showToast("ZWO import failed: ${e.message}") },
+            )
+        }
+    }
+
+    fun exportWorkoutZwoToUri(workout: StructuredWorkout, uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val xml = WorkoutAndRideCodecs.exportZwo(workout)
+                    appContext.contentResolver.openOutputStream(uri)?.use { it.write(xml.toByteArray(Charsets.UTF_8)) }
+                        ?: error("Could not write ZWO file")
+                    workout.name
+                }
+            }
+            result.fold(
+                onSuccess = { n -> showToast("Exported $n.zwo") },
+                onFailure = { e -> showToast("ZWO export failed: ${e.message}") },
+            )
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Strava & Intervals.icu Browser OAuth + Sync
+    // -------------------------------------------------------------------------
+
+    fun buildStravaAuthUri(): Result<Uri> = connectors.buildStravaAuthUri()
+    fun buildIntervalsAuthUri(): Result<Uri> = connectors.buildIntervalsAuthUri()
+
+    fun handleOAuthCallback(uri: Uri) {
+        viewModelScope.launch {
+            val res = connectors.handleOAuthCallback(uri)
+            res.fold(
+                onSuccess = { msg -> showToast(msg) },
+                onFailure = { e -> showToast(e.message ?: "OAuth sign-in failed") },
+            )
+        }
+    }
+
+    fun syncStrava() {
+        viewModelScope.launch {
+            val res = connectors.syncStravaActivities(repository, overview.value.profile.ftp)
+            res.fold(
+                onSuccess = { n -> showToast("Synced $n new rides from Strava") },
+                onFailure = { e -> showToast(e.message ?: "Strava sync error") },
+            )
+        }
+    }
+
+    fun syncIntervals() {
+        viewModelScope.launch {
+            val res = connectors.syncIntervalsIcu(repository)
+            res.fold(
+                onSuccess = { msg -> showToast(msg) },
+                onFailure = { e -> showToast(e.message ?: "Intervals.icu sync error") },
+            )
+        }
+    }
+
+    fun uploadRideToStrava(rideId: Long) {
+        viewModelScope.launch {
+            val ride = repository.getRideById(rideId) ?: return@launch
+            showToast("Uploading ${ride.name} to Strava…")
+            connectors.uploadRideToStrava(ride).fold(
+                onSuccess = { extId ->
+                    repository.markStravaSynced(rideId, extId)
+                    showToast("Uploaded to Strava")
+                },
+                onFailure = { e -> showToast(e.message ?: "Strava upload failed") },
+            )
+        }
+    }
+
+    fun uploadRideToIntervals(rideId: Long) {
+        viewModelScope.launch {
+            val ride = repository.getRideById(rideId) ?: return@launch
+            showToast("Uploading ${ride.name} to Intervals.icu…")
+            connectors.uploadRideToIntervals(ride).fold(
+                onSuccess = { extId ->
+                    repository.markIntervalsSynced(rideId, extId)
+                    showToast("Uploaded to Intervals.icu")
+                },
+                onFailure = { e -> showToast(e.message ?: "Intervals.icu upload failed") },
+            )
+        }
+    }
+
+    fun disconnectStrava() {
+        connectors.disconnectStrava()
+        showToast("Disconnected Strava")
+    }
+
+    fun disconnectIntervals() {
+        connectors.disconnectIntervals()
+        showToast("Disconnected Intervals.icu")
+    }
+
+    // -------------------------------------------------------------------------
+    // Nostr Identity, Live Relays, Following Feed & Encrypted Backup
+    // -------------------------------------------------------------------------
+
+    fun generateNostrIdentity() {
+        nostrManager.generateIdentity()
+        showToast("Generated new hardware-encrypted Nostr keypair")
+    }
+
+    fun importNostrNsec(input: String) {
+        nostrManager.importPrivateKey(input).fold(
+            onSuccess = { showToast("Imported Nostr identity into Keystore") },
+            onFailure = { e -> showToast("Invalid nsec key: ${e.message}") },
+        )
+    }
+
+    fun exportNostrNsec(): String? = nostrManager.exportNsec()
+
+    fun clearNostrIdentity() {
+        nostrManager.clearIdentity()
+        showToast("Removed Nostr identity from device")
+    }
+
+    fun addNostrRelay(urlInput: String) {
+        val clean = urlInput.trim()
+        if (!clean.startsWith("wss://") || clean.length < 10 || clean.contains(" ")) {
+            showToast("Relay URL must start with wss://")
+            return
+        }
+        viewModelScope.launch {
+            repository.addRelay(clean)
+            showToast("Added relay $clean")
+        }
+    }
+
+    fun removeNostrRelay(url: String) {
+        viewModelScope.launch {
+            repository.removeRelay(url)
+            showToast("Removed relay")
+        }
+    }
+
+    fun followNpub(npubInput: String, alias: String) {
+        val parsed = runCatching {
+            val hex = NostrCrypto.decodeKeyInputToHex(npubInput, "npub")
+            val npub = NostrCrypto.encodeNpub(hex)
+            hex to npub
+        }
+        parsed.fold(
+            onSuccess = { (hex, npub) ->
+                viewModelScope.launch {
+                    repository.addFollow(hex, npub, alias.trim())
+                    showToast("Following ${alias.ifBlank { npub.take(12) }}")
+                    refreshFollowingFeed()
+                }
+            },
+            onFailure = { e -> showToast(e.message ?: "Invalid npub key") },
+        )
+    }
+
+    fun unfollowPubkey(pubkeyHex: String) {
+        viewModelScope.launch {
+            repository.removeFollow(pubkeyHex)
+            showToast("Unfollowed rider")
+        }
+    }
+
+    fun refreshFollowingFeed() {
+        viewModelScope.launch {
+            val follows = repository.getFollowsOnce()
+            val relays = repository.getRelaysOnce()
+            nostrManager.fetchFollowingFeed(follows, relays).fold(
+                onSuccess = { events ->
+                    repository.upsertNostrFeedEvents(events)
+                    showToast("Fetched ${events.size} rides from Nostr relays")
+                },
+                onFailure = { e -> showToast(e.message ?: "Relay refresh failed") },
+            )
+        }
+    }
+
+    fun shareRideToNostr(rideId: Long) {
+        viewModelScope.launch {
+            val ride = repository.getRideById(rideId) ?: return@launch
+            val relays = repository.getRelaysOnce()
+            nostrManager.publishRideSummary(ride, relays).fold(
+                onSuccess = { eventId ->
+                    repository.markNostrShared(rideId, eventId)
+                    showToast("Shared ride to Nostr relays")
+                },
+                onFailure = { e -> showToast(e.message ?: "Nostr share failed") },
+            )
+        }
+    }
+
+    fun exportEncryptedBackupToUri(uri: Uri) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val snapshot = repository.createBackupSnapshotJson()
+                    val envelope = nostrManager.encryptBackupEnvelope(snapshot).getOrThrow()
+                    appContext.contentResolver.openOutputStream(uri)?.use { it.write(envelope.toByteArray(Charsets.UTF_8)) }
+                        ?: error("Could not write encrypted backup file")
+                }
+            }
+            res.fold(
+                onSuccess = { showToast("Saved AES-256-GCM encrypted backup") },
+                onFailure = { e -> showToast("Backup failed: ${e.message}") },
+            )
+        }
+    }
+
+    fun importEncryptedBackupFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val envelope = appContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: error("Could not read backup file")
+                    val snapshot = nostrManager.decryptBackupEnvelope(envelope).getOrThrow()
+                    repository.restoreBackupSnapshotJson(snapshot)
+                }
+            }
+            res.fold(
+                onSuccess = { count -> showToast("Restored $count items from encrypted backup") },
+                onFailure = { e -> showToast("Restore failed: ${e.message}") },
+            )
+        }
+    }
+
+    fun publishEncryptedBackupToRelays() {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val snapshot = repository.createBackupSnapshotJson()
+                    val envelope = nostrManager.encryptBackupEnvelope(snapshot).getOrThrow()
+                    val relays = repository.getRelaysOnce()
+                    nostrManager.publishEncryptedBackupToRelays(envelope, relays).getOrThrow()
+                }
+            }
+            res.fold(
+                onSuccess = { n -> showToast("Encrypted backup published to $n relays") },
+                onFailure = { e -> showToast(e.message ?: "Relay backup failed") },
+            )
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // PhoneLink Local Wi-Fi Companion Server
+    // -------------------------------------------------------------------------
+
+    fun togglePhoneLink() {
+        if (phoneLinkState.value.running) {
+            phoneLinkServer.stop()
+            showToast("PhoneLink companion server stopped")
+        } else {
+            phoneLinkServer.start()
+            showToast("PhoneLink companion server started on Wi-Fi")
+        }
+    }
+
+    private fun buildPhoneLinkSnapshot(): PhoneLinkTelemetrySnapshot {
+        val r = _liveRide.value
+        val tgtLabel = when (r.trainerMode) {
+            TrainerMode.ERG -> "${r.powerTarget} W"
+            TrainerMode.RESISTANCE -> "${r.resistanceTarget}%"
+            TrainerMode.SLOPE -> "${"%.1f".format(r.slopeTarget)}%"
+        }
+        return PhoneLinkTelemetrySnapshot(
+            status = r.status.name,
+            workoutName = r.activeWorkout?.name ?: "Free Ride",
+            trainerMode = r.trainerMode.label,
+            targetLabel = tgtLabel,
+            power3s = r.power3s,
+            heartRate = r.heartRate,
+            cadence = r.cadence,
+            speedKmh = r.speedKmh,
+            distanceKm = r.distanceKm,
+            elapsedSec = r.elapsedSec,
+            tss = r.summary.tss,
+            wBalPct = r.summary.wBalPct.roundToInt(),
+        )
+    }
+
+    private fun handlePhoneLinkCommand(cmd: String) {
+        when (cmd) {
+            "inc" -> adjustTarget(1)
+            "dec" -> adjustTarget(-1)
+            "erg" -> setTrainerMode(TrainerMode.ERG)
+            "resistance" -> setTrainerMode(TrainerMode.RESISTANCE)
+            "slope" -> setTrainerMode(TrainerMode.SLOPE)
+            "lap" -> markLap()
+            "pause" -> pauseRide()
+            "resume" -> startOrResumeRide()
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()
+    }
+
     override fun onCleared() {
         super.onCleared()
         tickerJob?.cancel()
+        RideForegroundService.stop(appContext)
+        gpsTracker.stop()
+        ttsEngine.shutdown()
+        phoneLinkServer.stop()
         bleManager.disconnectAll()
     }
 }

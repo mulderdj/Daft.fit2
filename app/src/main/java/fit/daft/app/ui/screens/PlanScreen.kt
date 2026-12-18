@@ -1,5 +1,8 @@
 package fit.daft.app.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -25,9 +28,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,11 +81,16 @@ import kotlin.math.roundToInt
 @Composable
 fun PlanScreen(
     overview: TrainingOverviewState,
+    intervalsConnected: Boolean,
+    isSyncing: Boolean,
     onLoadWorkout: (StructuredWorkout, Long?) -> Unit,
     onScheduleWorkout: (dayIso: String, workout: StructuredWorkout) -> Unit,
     onDeletePlan: (Long) -> Unit,
     onSaveCustomWorkout: (name: String, category: String, description: String, steps: List<WorkoutStep>) -> Unit,
     onDeleteCustomWorkout: (String) -> Unit,
+    onSyncIntervals: () -> Unit,
+    onImportZwoUri: (Uri) -> Unit,
+    onExportZwoUri: (StructuredWorkout, Uri) -> Unit,
     onOpenRideDetail: (Long) -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
@@ -89,7 +100,20 @@ fun PlanScreen(
     var selectedCategory by rememberSaveable { mutableStateOf("All") }
     var selectedDayIso by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
     var workoutToSchedule by remember { mutableStateOf<StructuredWorkout?>(null) }
+    var workoutToExport by remember { mutableStateOf<StructuredWorkout?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
+
+    val importZwoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri -> uri?.let(onImportZwoUri) }
+
+    val exportZwoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/xml"),
+    ) { uri ->
+        val w = workoutToExport
+        if (uri != null && w != null) onExportZwoUri(w, uri)
+        workoutToExport = null
+    }
 
     val allWorkouts = remember(overview.customWorkouts) {
         overview.customWorkouts + WorkoutLibrary.builtInWorkouts
@@ -115,6 +139,21 @@ fun PlanScreen(
                 subtitle = "${allWorkouts.size} workouts & test protocols · ${overview.plannedWorkouts.count { it.completedRideId == null }} scheduled",
                 trailing = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (intervalsConnected) {
+                            IconButton(
+                                onClick = onSyncIntervals,
+                                enabled = !isSyncing,
+                                modifier = Modifier.testTag("plan_sync_intervals_button"),
+                            ) {
+                                Icon(Icons.Default.Sync, contentDescription = stringResource(R.string.cd_sync), tint = colors.accent)
+                            }
+                        }
+                        IconButton(
+                            onClick = { importZwoLauncher.launch(arrayOf("application/xml", "text/xml", "*/*")) },
+                            modifier = Modifier.testTag("plan_import_zwo_button"),
+                        ) {
+                            Icon(Icons.Default.FileOpen, contentDescription = stringResource(R.string.cd_import), tint = colors.ink)
+                        }
                         IconButton(
                             onClick = { showCreateDialog = true },
                             modifier = Modifier.testTag("create_workout_button"),
@@ -380,6 +419,11 @@ fun PlanScreen(
                     ftp = overview.profile.ftp,
                     onRide = { onLoadWorkout(workout, null) },
                     onSchedule = { workoutToSchedule = workout },
+                    onExportZwo = {
+                        workoutToExport = workout
+                        val slug = workout.name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "workout" }
+                        exportZwoLauncher.launch("$slug.zwo")
+                    },
                     onDeleteCustom = if (workout.isCustom) ({ onDeleteCustomWorkout(workout.id) }) else null,
                 )
             }
@@ -441,6 +485,7 @@ private fun WorkoutLibraryCard(
     ftp: Int,
     onRide: () -> Unit,
     onSchedule: () -> Unit,
+    onExportZwo: () -> Unit,
     onDeleteCustom: (() -> Unit)?,
 ) {
     val colors = LocalDaftColors.current
@@ -477,9 +522,17 @@ private fun WorkoutLibraryCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (onDeleteCustom != null) {
-                IconButton(onClick = onDeleteCustom) {
-                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.cd_delete), tint = colors.danger)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onExportZwo,
+                    modifier = Modifier.testTag("export_zwo_${workout.id}"),
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = stringResource(R.string.cd_export), tint = colors.muted)
+                }
+                if (onDeleteCustom != null) {
+                    IconButton(onClick = onDeleteCustom) {
+                        Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.cd_delete), tint = colors.danger)
+                    }
                 }
             }
         }
