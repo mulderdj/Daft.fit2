@@ -1,0 +1,8 @@
+{
+  "name": "DAFT.fit",
+  "description": "Local-first cycling training, smart trainer control, live telemetry, W'bal analytics, and workout planning.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,419 @@
+package fit.daft.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.DirectionsBike
+import androidx.compose.material.icons.filled.DynamicFeed
+import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
+import fit.daft.app.ui.DaftViewModel
+import fit.daft.app.ui.LiveRideState
+import fit.daft.app.ui.WatchStatus
+import fit.daft.app.ui.components.formatDuration
+import fit.daft.app.ui.screens.FeedScreen
+import fit.daft.app.ui.screens.PlanScreen
+import fit.daft.app.ui.screens.ProgressScreen
+import fit.daft.app.ui.screens.RideAnalysisScreen
+import fit.daft.app.ui.screens.RideScreen
+import fit.daft.app.ui.screens.SettingsScreen
+import fit.daft.app.ui.theme.DaftFitTheme
+import fit.daft.app.ui.theme.LocalDaftColors
+import kotlinx.serialization.Serializable
+
+@Serializable
+data object RideRoute
+
+@Serializable
+data object FeedRoute
+
+@Serializable
+data object PlanRoute
+
+@Serializable
+data object ProgressRoute
+
+@Serializable
+data object SettingsRoute
+
+@Serializable
+data class RideAnalysisRoute(val rideId: Long)
+
+private data class TopNavItem(
+    val route: Any,
+    val labelRes: Int,
+    val icon: ImageVector,
+    val tag: String,
+)
+
+class MainActivity : ComponentActivity() {
+    @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val windowSize = calculateWindowSizeClass(this)
+            val vm: DaftViewModel = viewModel()
+            DaftAppRoot(
+                vm = vm,
+                useNavRail = windowSize.widthSizeClass != WindowWidthSizeClass.Compact,
+            )
+        }
+    }
+}
+
+@Composable
+fun DaftAppRoot(
+    vm: DaftViewModel,
+    useNavRail: Boolean,
+) {
+    val overview by vm.overview.collectAsStateWithLifecycle()
+    val liveRide by vm.liveRide.collectAsStateWithLifecycle()
+    val ble by vm.bleState.collectAsStateWithLifecycle()
+
+    DaftFitTheme(
+        themeMode = overview.profile.themeMode,
+        palette = overview.profile.palette,
+    ) {
+        val colors = LocalDaftColors.current
+        val navController = rememberNavController()
+        val snackbarHostState = remember { SnackbarHostState() }
+        val backStackEntry by navController.currentBackStackEntryAsState()
+        val currentDestination = backStackEntry?.destination
+
+        LaunchedEffect(liveRide.toastMessage) {
+            val msg = liveRide.toastMessage
+            if (msg != null) {
+                snackbarHostState.showSnackbar(msg)
+                vm.clearToast()
+            }
+        }
+
+        val navItems = remember {
+            listOf(
+                TopNavItem(RideRoute, R.string.nav_ride, Icons.Default.DirectionsBike, "nav_ride"),
+                TopNavItem(FeedRoute, R.string.nav_feed, Icons.Default.DynamicFeed, "nav_feed"),
+                TopNavItem(PlanRoute, R.string.nav_plan, Icons.Default.CalendarMonth, "nav_plan"),
+                TopNavItem(ProgressRoute, R.string.nav_progress, Icons.AutoMirrored.Filled.ShowChart, "nav_progress"),
+            )
+        }
+
+        val isTopLevel = currentDestination == null ||
+            currentDestination.hasRoute<RideRoute>() ||
+            currentDestination.hasRoute<FeedRoute>() ||
+            currentDestination.hasRoute<PlanRoute>() ||
+            currentDestination.hasRoute<ProgressRoute>()
+
+        val isOnRideTab = currentDestination == null || currentDestination.hasRoute<RideRoute>()
+
+        fun navigateTopLevel(route: Any) {
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize().background(colors.bg),
+            containerColor = colors.bg,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (!useNavRail && isTopLevel) {
+                    Column {
+                        if (liveRide.status != WatchStatus.IDLE && !isOnRideTab) {
+                            ActiveRideMiniBar(
+                                ride = liveRide,
+                                onReturnToRide = { navigateTopLevel(RideRoute) },
+                            )
+                        }
+                        NavigationBar(
+                            containerColor = colors.surface,
+                            contentColor = colors.ink,
+                            tonalElevation = 0.dp,
+                        ) {
+                            navItems.forEach { item ->
+                                val selected = currentDestination?.hasRoute(item.route::class) == true
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateTopLevel(item.route) },
+                                    icon = { Icon(item.icon, contentDescription = stringResource(item.labelRes)) },
+                                    label = { Text(stringResource(item.labelRes), style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag(item.tag),
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = colors.accent,
+                                        selectedTextColor = colors.accent,
+                                        unselectedIconColor = colors.muted,
+                                        unselectedTextColor = colors.muted,
+                                        indicatorColor = colors.surface2,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .background(colors.bg),
+            ) {
+                if (useNavRail && isTopLevel) {
+                    NavigationRail(
+                        containerColor = colors.surface,
+                        contentColor = colors.ink,
+                        modifier = Modifier.fillMaxHeight(),
+                    ) {
+                        Spacer(Modifier.height(12.dp))
+                        navItems.forEach { item ->
+                            val selected = currentDestination?.hasRoute(item.route::class) == true
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { navigateTopLevel(item.route) },
+                                icon = { Icon(item.icon, contentDescription = stringResource(item.labelRes)) },
+                                label = { Text(stringResource(item.labelRes), style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag(item.tag),
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = colors.accent,
+                                    selectedTextColor = colors.accent,
+                                    unselectedIconColor = colors.muted,
+                                    unselectedTextColor = colors.muted,
+                                    indicatorColor = colors.surface2,
+                                ),
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (useNavRail && liveRide.status != WatchStatus.IDLE && !isOnRideTab) {
+                        ActiveRideMiniBar(
+                            ride = liveRide,
+                            onReturnToRide = { navigateTopLevel(RideRoute) },
+                            modifier = Modifier.widthIn(max = 840.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .widthIn(max = 840.dp),
+                    ) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = RideRoute,
+                        ) {
+                            composable<RideRoute> {
+                                RideScreen(
+                                    ride = liveRide,
+                                    overview = overview,
+                                    ble = ble,
+                                    onStartResume = vm::startOrResumeRide,
+                                    onPause = vm::pauseRide,
+                                    onLap = vm::markLap,
+                                    onFinishSave = vm::finishAndSaveRide,
+                                    onDiscard = vm::discardRide,
+                                    onToggleSim = vm::toggleSimulator,
+                                    onModeChange = vm::setTrainerMode,
+                                    onToggleLock = vm::toggleModeLock,
+                                    onAdjustTarget = vm::adjustTarget,
+                                    onClearWorkout = { vm.loadWorkoutOnRide(null, null) },
+                                    onEasierWorkout = vm::applyEasierWorkout,
+                                    onSwapRecovery = vm::swapForRecoverySpin,
+                                    onMoveWorkout = vm::movePlannedToNextFreeDay,
+                                    onDismissReadiness = vm::dismissReadinessBanner,
+                                    onOpenSettings = { navController.navigate(SettingsRoute) },
+                                    onOpenPlan = { navigateTopLevel(PlanRoute) },
+                                )
+                            }
+
+                            composable<FeedRoute> {
+                                FeedScreen(
+                                    overview = overview,
+                                    onOpenRideDetail = { rideId -> navController.navigate(RideAnalysisRoute(rideId)) },
+                                    onLoadWorkout = { workout, planId ->
+                                        vm.loadWorkoutOnRide(workout, planId)
+                                        navigateTopLevel(RideRoute)
+                                    },
+                                    onLogHealth = vm::logHealthDay,
+                                    onStartRideNow = { navigateTopLevel(RideRoute) },
+                                    onOpenSettings = { navController.navigate(SettingsRoute) },
+                                )
+                            }
+
+                            composable<PlanRoute> {
+                                PlanScreen(
+                                    overview = overview,
+                                    onLoadWorkout = { workout, planId ->
+                                        vm.loadWorkoutOnRide(workout, planId)
+                                        navigateTopLevel(RideRoute)
+                                    },
+                                    onScheduleWorkout = vm::scheduleWorkout,
+                                    onDeletePlan = vm::deletePlannedWorkout,
+                                    onSaveCustomWorkout = vm::saveCustomWorkout,
+                                    onDeleteCustomWorkout = vm::deleteCustomWorkout,
+                                    onOpenRideDetail = { rideId -> navController.navigate(RideAnalysisRoute(rideId)) },
+                                    onOpenSettings = { navController.navigate(SettingsRoute) },
+                                )
+                            }
+
+                            composable<ProgressRoute> {
+                                ProgressScreen(
+                                    overview = overview,
+                                    onLoadWorkout = { workout ->
+                                        vm.loadWorkoutOnRide(workout, null)
+                                        navigateTopLevel(RideRoute)
+                                    },
+                                    onLogHealth = vm::logHealthDay,
+                                    onOpenSettings = { navController.navigate(SettingsRoute) },
+                                )
+                            }
+
+                            composable<SettingsRoute> {
+                                SettingsScreen(
+                                    profile = overview.profile,
+                                    ble = ble,
+                                    simulatorEnabled = liveRide.simulatorEnabled,
+                                    onBack = { navController.popBackStack() },
+                                    onUpdateProfile = vm::updateProfile,
+                                    onThemeModeChange = vm::updateThemeMode,
+                                    onPaletteChange = vm::updatePalette,
+                                    onStartScan = vm::startBleScan,
+                                    onStopScan = vm::stopBleScan,
+                                    onConnectSensor = vm::connectSensor,
+                                    onDisconnectSensors = vm::disconnectSensors,
+                                    onToggleSimulator = vm::toggleSimulator,
+                                )
+                            }
+
+                            composable<RideAnalysisRoute> { entry ->
+                                val route = entry.toRoute<RideAnalysisRoute>()
+                                val rideFlow = remember(route.rideId) { vm.observeRide(route.rideId) }
+                                val rideRecord by rideFlow.collectAsStateWithLifecycle(initialValue = null)
+                                RideAnalysisScreen(
+                                    ride = rideRecord,
+                                    ftp = overview.profile.ftp,
+                                    weightKg = overview.profile.weightKg,
+                                    onBack = { navController.popBackStack() },
+                                    onSaveFeedback = { rpe, notes -> vm.updateRideFeedback(route.rideId, rpe, notes) },
+                                    onDelete = {
+                                        vm.deleteRide(route.rideId)
+                                        navController.popBackStack()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveRideMiniBar(
+    ride: LiveRideState,
+    onReturnToRide: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalDaftColors.current
+    Surface(
+        onClick = onReturnToRide,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("active_ride_mini_bar"),
+        color = colors.surface2,
+        border = BorderStroke(1.dp, colors.accent),
+        shape = RoundedCornerShape(0.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(
+                    imageVector = Icons.Default.FiberManualRecord,
+                    contentDescription = null,
+                    tint = if (ride.status == WatchStatus.RUNNING) colors.danger else colors.warn,
+                    modifier = Modifier.size(12.dp),
+                )
+                Text(
+                    text = if (ride.status == WatchStatus.RUNNING) "LIVE RIDE" else "PAUSED",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.accent,
+                )
+            }
+            Text(
+                text = "${ride.power3s} W · ${if (ride.heartRate > 0) "${ride.heartRate} bpm · " else ""}${formatDuration(ride.elapsedSec)}",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.ink,
+            )
+        }
+    }
+}

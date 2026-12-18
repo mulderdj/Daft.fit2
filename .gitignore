@@ -1,0 +1,28 @@
+/ble-spec/
+/ant-spec/
+/fit-spec/
+/dist/
+/node_modules/
+/gists/
+/src/simulation-scripts.js
+**/.DS_Store
+**/dev_cert
+.cache
+notes.txt
+env.js
+.env
+.env.*
+!.env.example
+
+/test/visual/out/
+daft-root.crt
+.~lock.*
+
+# desktop app
+/release/
+/electron/server.json
+/electron/icon.png
+/electron/daft-mcp.mjs
+
+# Phase 3 spikes: throwaway self-signed certificates and their private keys
+/spikes/phase3/certs/

@@ -1,0 +1,1 @@
+-keep class fit.daft.app.data.** { *; }

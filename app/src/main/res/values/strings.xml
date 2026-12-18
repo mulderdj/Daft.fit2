@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DAFT.fit</string>
+    <string name="nav_ride">Ride</string>
+    <string name="nav_feed">Feed</string>
+    <string name="nav_plan">Plan</string>
+    <string name="nav_progress">Progress</string>
+    <string name="nav_settings">Settings</string>
+    <string name="cd_settings">Open settings</string>
+    <string name="cd_trainer">Trainer connection</string>
+    <string name="cd_heart_rate">Heart rate sensor</string>
+    <string name="cd_simulator">Toggle simulated rider</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_delete">Delete item</string>
+    <string name="cd_add">Add item</string>
+    <string name="cd_play">Start ride</string>
+    <string name="cd_pause">Pause ride</string>
+    <string name="cd_lap">Mark lap</string>
+    <string name="cd_stop">Save and finish ride</string>
+    <string name="cd_lock_mode">Lock trainer mode</string>
+    <string name="cd_dec_target">Decrease target</string>
+    <string name="cd_inc_target">Increase target</string>
+    <string name="cd_daft_mark">DAFT.fit brand mark</string>
+</resources>
