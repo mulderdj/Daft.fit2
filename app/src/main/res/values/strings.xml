@@ -30,4 +30,12 @@
     <string name="cd_copy">Copy to clipboard</string>
     <string name="cd_refresh">Refresh feed</string>
     <string name="cd_phonelink">PhoneLink Wi-Fi companion</string>
+    <string name="cd_tile_studio">Customize telemetry tiles</string>
+    <string name="cd_beacon">Live Beacon real-time sharing</string>
+    <string name="cd_share_card">Generate shareable ride summary image</string>
+    <string name="cd_gear">Gear garage and maintenance</string>
+    <string name="cd_quests">Quests and challenges</string>
+    <string name="cd_health_connect">Android Health Connect sync</string>
+    <string name="cd_backup_folder">Local SAF backup folder</string>
+    <string name="cd_sport_switch">Switch active sport mode</string>
 </resources>

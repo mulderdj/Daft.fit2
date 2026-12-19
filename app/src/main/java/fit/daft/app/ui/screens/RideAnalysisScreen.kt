@@ -1,5 +1,6 @@
 package fit.daft.app.ui.screens
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -38,9 +40,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -49,6 +53,7 @@ import fit.daft.app.data.RideRecordEntity
 import fit.daft.app.data.decodeBestWatts
 import fit.daft.app.data.decodeIntCsv
 import fit.daft.app.domain.PowerZone
+import fit.daft.app.domain.RunningMetricsEngine
 import fit.daft.app.domain.ZoneAllocation
 import fit.daft.app.sync.ConnectorStatusState
 import fit.daft.app.ui.components.DaftCard
@@ -57,11 +62,13 @@ import fit.daft.app.ui.components.MetricTile
 import fit.daft.app.ui.components.ZoneDistributionBar
 import fit.daft.app.ui.components.formatDuration
 import fit.daft.app.ui.theme.LocalDaftColors
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
 fun RideAnalysisScreen(
     ride: RideRecordEntity?,
+    gearName: String?,
     ftp: Int,
     weightKg: Double,
     connectors: ConnectorStatusState,
@@ -69,6 +76,8 @@ fun RideAnalysisScreen(
     onSaveFeedback: (rpe: Int?, notes: String) -> Unit,
     onExportFit: (Uri) -> Unit,
     onExportGpx: (Uri) -> Unit,
+    onRenderShareCard: suspend () -> Result<Uri>,
+    onShowToast: (String) -> Unit,
     onUploadStrava: () -> Unit,
     onUploadIntervals: () -> Unit,
     onShareNostr: () -> Unit,
@@ -76,12 +85,17 @@ fun RideAnalysisScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalDaftColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var renderingCard by remember { mutableStateOf(false) }
+
     if (ride == null) {
         Box(modifier = modifier.fillMaxSize().background(colors.bg), contentAlignment = Alignment.Center) {
-            Text("Ride not found", color = colors.muted)
+            Text("Activity not found", color = colors.muted)
         }
         return
     }
+    val isRunning = ride.sportType.contains("RUN")
 
     val exportFitLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
@@ -125,6 +139,14 @@ fun RideAnalysisScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = colors.ink)
                     }
                     Column {
+                        Text(
+                            text = buildString {
+                                append(ride.sportType.replace("_", " "))
+                                if (!gearName.isNullOrBlank()) append(" · $gearName")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accent,
+                        )
                         Text(ride.name, style = MaterialTheme.typography.headlineMedium, color = colors.ink)
                         val elevPart = if (ride.elevationGainM > 0) " · ▲ ${ride.elevationGainM}m" else ""
                         Text(
@@ -198,6 +220,42 @@ fun RideAnalysisScreen(
                         Text(if (ride.intervalsActivityId != null) "INTERVALS ✓" else "INTERVALS", style = MaterialTheme.typography.labelMedium)
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        if (renderingCard) return@Button
+                        renderingCard = true
+                        scope.launch {
+                            onRenderShareCard().fold(
+                                onSuccess = { uri ->
+                                    val share = Intent(Intent.ACTION_SEND).apply {
+                                        type = "image/png"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        putExtra(Intent.EXTRA_TEXT, "${ride.name} · ${"%.1f".format(ride.distanceKm)} km · DAFT.fit")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(share, "Share Summary Card"))
+                                    }.onFailure {
+                                        onShowToast("No app available to share PNG card")
+                                    }
+                                },
+                                onFailure = { e ->
+                                    onShowToast("Could not render share card: ${e.message}")
+                                },
+                            )
+                            renderingCard = false
+                        }
+                    },
+                    enabled = !renderingCard,
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("share_png_card_button"),
+                    shape = RoundedCornerShape(4.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.good, contentColor = colors.onZone),
+                ) {
+                    Icon(Icons.Default.Image, contentDescription = stringResource(R.string.cd_share_card), modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (renderingCard) "RENDERING CARD…" else "SHARE PNG SUMMARY CARD", style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
 
@@ -227,23 +285,36 @@ fun RideAnalysisScreen(
             }
         }
 
-        // Key Metrics Grid
+        // Key Metrics Grid (Sport-Aware: Running Pace/GAP/rTSS vs Cycling Power/NP/TSS)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetricTile("Avg Power", "${ride.avgPower}", "W", modifier = Modifier.weight(1f))
-                    MetricTile("NP", "${ride.normalizedPower}", "W", valueColor = colors.accent, modifier = Modifier.weight(1f))
-                    MetricTile("TSS", "${ride.tss.roundToInt()}", "", valueColor = colors.accent, modifier = Modifier.weight(1f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetricTile("IF", "%.2f".format(ride.intensityFactor), "", modifier = Modifier.weight(1f))
-                    MetricTile("xPower", "${ride.xPower}", "W", modifier = Modifier.weight(1f))
-                    MetricTile("BikeScore", "${ride.bikeScore.roundToInt()}", "", modifier = Modifier.weight(1f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetricTile("Avg / Max HR", "${ride.avgHr}/${ride.maxHr}", "bpm", valueColor = colors.hr, modifier = Modifier.weight(1f))
-                    MetricTile("Matches", "${ride.matchesBurned}", "burned", valueColor = colors.wbal, modifier = Modifier.weight(1f))
-                    MetricTile("Min W′bal", "${ride.minWBalPct}%", "", valueColor = colors.wbal, modifier = Modifier.weight(1f))
+                if (isRunning) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile("Avg Pace", RunningMetricsEngine.formatPace(ride.avgPaceSecPerKm), "/km", valueColor = colors.accent, modifier = Modifier.weight(1f))
+                        MetricTile("GAP", RunningMetricsEngine.formatPace(ride.gapSecPerKm), "/km", valueColor = colors.good, modifier = Modifier.weight(1f))
+                        MetricTile("rTSS", "${ride.tss.roundToInt()}", "", valueColor = colors.accent, modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile("Avg / Max HR", "${ride.avgHr}/${ride.maxHr}", "bpm", valueColor = colors.hr, modifier = Modifier.weight(1f))
+                        MetricTile("Run Cadence", if (ride.avgCadence > 0) "${ride.avgCadence}" else "--", "spm", valueColor = colors.cadence, modifier = Modifier.weight(1f))
+                        MetricTile("Avg Incline", "%.1f".format(ride.inclineAvgPct), "%", modifier = Modifier.weight(1f))
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile("Avg Power", "${ride.avgPower}", "W", modifier = Modifier.weight(1f))
+                        MetricTile("NP", "${ride.normalizedPower}", "W", valueColor = colors.accent, modifier = Modifier.weight(1f))
+                        MetricTile("TSS", "${ride.tss.roundToInt()}", "", valueColor = colors.accent, modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile("IF", "%.2f".format(ride.intensityFactor), "", modifier = Modifier.weight(1f))
+                        MetricTile("xPower", "${ride.xPower}", "W", modifier = Modifier.weight(1f))
+                        MetricTile("BikeScore", "${ride.bikeScore.roundToInt()}", "", modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile("Avg / Max HR", "${ride.avgHr}/${ride.maxHr}", "bpm", valueColor = colors.hr, modifier = Modifier.weight(1f))
+                        MetricTile("Matches", "${ride.matchesBurned}", "burned", valueColor = colors.wbal, modifier = Modifier.weight(1f))
+                        MetricTile("Min W′bal", "${ride.minWBalPct}%", "", valueColor = colors.wbal, modifier = Modifier.weight(1f))
+                    }
                 }
             }
         }

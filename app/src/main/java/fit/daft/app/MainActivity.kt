@@ -66,6 +66,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import fit.daft.app.domain.RunningMetricsEngine
+import fit.daft.app.domain.RunningMetricsEngine
 import fit.daft.app.ui.DaftViewModel
 import fit.daft.app.ui.LiveRideState
 import fit.daft.app.ui.WatchStatus
@@ -147,6 +149,12 @@ fun DaftAppRoot(
     val ble by vm.bleState.collectAsStateWithLifecycle()
     val gps by vm.gpsState.collectAsStateWithLifecycle()
     val connectors by vm.connectorsState.collectAsStateWithLifecycle()
+    val healthConnect by vm.healthConnectState.collectAsStateWithLifecycle()
+    val garmin by vm.garminState.collectAsStateWithLifecycle()
+    val liveBeacon by vm.liveBeaconState.collectAsStateWithLifecycle()
+    val gearItems by vm.gearItems.collectAsStateWithLifecycle()
+    val gearComponents by vm.gearComponents.collectAsStateWithLifecycle()
+    val questSummary by vm.questSummary.collectAsStateWithLifecycle()
     val nostrIdentity by vm.nostrIdentity.collectAsStateWithLifecycle()
     val nostrFollows by vm.nostrFollows.collectAsStateWithLifecycle()
     val nostrFeed by vm.nostrFeed.collectAsStateWithLifecycle()
@@ -315,6 +323,8 @@ fun DaftAppRoot(
                                     overview = overview,
                                     ble = ble,
                                     gps = gps,
+                                    liveBeacon = liveBeacon,
+                                    gearItems = gearItems,
                                     ttsEnabled = overview.profile.ttsEnabled,
                                     phoneLinkActive = phoneLink.running,
                                     onStartResume = vm::startOrResumeRide,
@@ -325,9 +335,18 @@ fun DaftAppRoot(
                                     onToggleSim = vm::toggleSimulator,
                                     onToggleGps = vm::toggleGps,
                                     onToggleTts = vm::toggleTts,
+                                    onSelectSport = vm::setSportType,
+                                    onSelectGear = vm::selectGearForRide,
                                     onModeChange = vm::setTrainerMode,
                                     onToggleLock = vm::toggleModeLock,
                                     onAdjustTarget = vm::adjustTarget,
+                                    onAdjustTreadmillSpeed = vm::adjustTreadmillSpeed,
+                                    onAdjustTreadmillIncline = vm::adjustTreadmillIncline,
+                                    onUpdateTileLayout = vm::updateTileLayout,
+                                    onUpdateTileDensity = vm::updateTileDensity,
+                                    onResetTileLayout = vm::resetTileLayout,
+                                    onToggleBeacon = vm::toggleLiveBeacon,
+                                    onUpdateBeaconSettings = vm::updateBeaconSettings,
                                     onClearWorkout = { vm.loadWorkoutOnRide(null, null) },
                                     onEasierWorkout = vm::applyEasierWorkout,
                                     onSwapRecovery = vm::swapForRecoverySpin,
@@ -383,11 +402,22 @@ fun DaftAppRoot(
                             composable<ProgressRoute> {
                                 ProgressScreen(
                                     overview = overview,
+                                    gearItems = gearItems,
+                                    gearComponents = gearComponents,
+                                    questSummary = questSummary,
                                     onLoadWorkout = { workout ->
                                         vm.loadWorkoutOnRide(workout, null)
                                         navigateTopLevel(RideRoute)
                                     },
                                     onLogHealth = vm::logHealthDay,
+                                    onAddGear = vm::addGearItem,
+                                    onSetDefaultGear = vm::setDefaultGear,
+                                    onSetGearRetired = vm::setGearRetired,
+                                    onDeleteGear = vm::deleteGearItem,
+                                    onAddGearComponent = vm::addGearComponent,
+                                    onLogComponentService = vm::logComponentService,
+                                    onDeleteGearComponent = vm::deleteGearComponent,
+                                    onClaimQuest = vm::claimQuest,
                                     onOpenSettings = { navController.navigate(SettingsRoute) },
                                 )
                             }
@@ -398,6 +428,8 @@ fun DaftAppRoot(
                                     ble = ble,
                                     simulatorEnabled = liveRide.simulatorEnabled,
                                     connectors = connectors,
+                                    healthConnect = healthConnect,
+                                    garmin = garmin,
                                     nostrIdentity = nostrIdentity,
                                     nostrRelays = nostrRelays,
                                     phoneLink = phoneLink,
@@ -410,12 +442,23 @@ fun DaftAppRoot(
                                     onConnectSensor = vm::connectSensor,
                                     onDisconnectSensors = vm::disconnectSensors,
                                     onToggleSimulator = vm::toggleSimulator,
+                                    onSaveStravaCredentials = vm::saveStravaCredentials,
                                     onConnectStrava = { openOAuthBrowser(vm.buildStravaAuthUri()) },
                                     onSyncStrava = vm::syncStrava,
                                     onDisconnectStrava = vm::disconnectStrava,
+                                    onSaveIntervalsCredentials = vm::saveIntervalsCredentials,
                                     onConnectIntervals = { openOAuthBrowser(vm.buildIntervalsAuthUri()) },
                                     onSyncIntervals = vm::syncIntervals,
                                     onDisconnectIntervals = vm::disconnectIntervals,
+                                    onRefreshHealthConnect = vm::refreshHealthConnectStatus,
+                                    onSyncHealthConnect = vm::syncHealthConnect,
+                                    onSaveGarminCredentials = vm::saveGarminCredentials,
+                                    onConnectGarmin = { openOAuthBrowser(vm.buildGarminAuthUri()) },
+                                    onDisconnectGarmin = vm::disconnectGarmin,
+                                    onImportGarminFile = vm::importGarminFileFromUri,
+                                    onPickBackupFolder = vm::setBackupFolderUri,
+                                    onBackupNowSaf = vm::backupNowToSafFolder,
+                                    onClearBackupFolder = vm::clearBackupFolder,
                                     onGenerateNostr = vm::generateNostrIdentity,
                                     onImportNsec = vm::importNostrNsec,
                                     onExportNsec = vm::exportNostrNsec,
@@ -434,8 +477,12 @@ fun DaftAppRoot(
                                 val route = entry.toRoute<RideAnalysisRoute>()
                                 val rideFlow = remember(route.rideId) { vm.observeRide(route.rideId) }
                                 val rideRecord by rideFlow.collectAsStateWithLifecycle(initialValue = null)
+                                val gearName = remember(rideRecord?.gearId, gearItems) {
+                                    rideRecord?.gearId?.let { gid -> gearItems.firstOrNull { it.id == gid }?.name }
+                                }
                                 RideAnalysisScreen(
                                     ride = rideRecord,
+                                    gearName = gearName,
                                     ftp = overview.profile.ftp,
                                     weightKg = overview.profile.weightKg,
                                     connectors = connectors,
@@ -443,6 +490,8 @@ fun DaftAppRoot(
                                     onSaveFeedback = { rpe, notes -> vm.updateRideFeedback(route.rideId, rpe, notes) },
                                     onExportFit = { uri -> vm.exportRideToUri(route.rideId, uri, "fit") },
                                     onExportGpx = { uri -> vm.exportRideToUri(route.rideId, uri, "gpx") },
+                                    onRenderShareCard = { vm.renderShareCardUri(route.rideId) },
+                                    onShowToast = vm::showToast,
                                     onUploadStrava = { vm.uploadRideToStrava(route.rideId) },
                                     onUploadIntervals = { vm.uploadRideToIntervals(route.rideId) },
                                     onShareNostr = { vm.shareRideToNostr(route.rideId) },
@@ -490,13 +539,22 @@ private fun ActiveRideMiniBar(
                     modifier = Modifier.size(12.dp),
                 )
                 Text(
-                    text = if (ride.status == WatchStatus.RUNNING) "LIVE RIDE" else "PAUSED",
+                    text = if (ride.status == WatchStatus.RUNNING) {
+                        "LIVE ${ride.sportType.shortLabel}"
+                    } else {
+                        "PAUSED"
+                    },
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.accent,
                 )
             }
+            val primaryStat = if (ride.sportType.isRunning) {
+                "${RunningMetricsEngine.formatPace(ride.currentPaceSecPerKm)} /km"
+            } else {
+                "${ride.power3s} W"
+            }
             Text(
-                text = "${ride.power3s} W · ${if (ride.heartRate > 0) "${ride.heartRate} bpm · " else ""}${formatDuration(ride.elapsedSec)}",
+                text = "$primaryStat · ${if (ride.heartRate > 0) "${ride.heartRate} bpm · " else ""}${formatDuration(ride.elapsedSec)}",
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.ink,
             )

@@ -23,6 +23,7 @@ data class StructuredWorkout(
     val steps: List<WorkoutStep>,
     val isTestProtocol: Boolean = false,
     val isCustom: Boolean = false,
+    val sport: SportType = SportType.CYCLING,
 ) {
     val totalDurationSec: Int get() = steps.sumOf { it.durationSec }
 
@@ -338,6 +339,87 @@ object WorkoutLibrary {
                 }
                 add(WorkoutStep(300, 0.45, 0.45, 85, cue = "Cool-down"))
             },
+        ),
+        // Built-in Structured Running & Treadmill Workouts (fraction = % of Threshold Pace Speed)
+        StructuredWorkout(
+            id = "run-easy-aerobic",
+            name = "Easy Aerobic Run",
+            category = "Endurance",
+            description = "Conversational Zone 2 aerobic run at 78–83% threshold speed to build capillary density and running economy.",
+            sport = SportType.OUTDOOR_RUN,
+            steps = listOf(
+                WorkoutStep(300, 0.72, 0.78, 170, cue = "Easy jog warm-up — tall posture, light feet"),
+                WorkoutStep(1500, 0.81, 0.81, 174, cue = "Settle into relaxed Zone 2 rhythm"),
+                WorkoutStep(300, 0.78, 0.70, 168, cue = "Ease down to cool-down jog"),
+            ),
+        ),
+        StructuredWorkout(
+            id = "run-threshold-tempo",
+            name = "Threshold Cruise Tempo",
+            category = "Threshold",
+            description = "3×8 min at 98% threshold pace with 2 min easy jog recoveries to push lactate turnpoint faster.",
+            sport = SportType.OUTDOOR_RUN,
+            steps = buildList {
+                add(WorkoutStep(600, 0.74, 0.82, 172, cue = "10 min progressive warm-up"))
+                addAll(repeatIntervals(3, 480, 120, 0.98, 0.72, 180, 168, "Cruise at threshold — quick cadence, controlled breathing"))
+                add(WorkoutStep(420, 0.74, 0.68, 168, cue = "7 min easy cool-down"))
+            },
+        ),
+        StructuredWorkout(
+            id = "run-vo2-800s",
+            name = "6×3 min Track / Treadmill VO2",
+            category = "VO2max",
+            description = "Classic 800m-style VO2max intervals at 107% threshold pace with 2 min recovery jogs.",
+            sport = SportType.TREADMILL_RUN,
+            steps = buildList {
+                add(WorkoutStep(600, 0.72, 0.82, 172, cue = "10 min warm-up + light strides"))
+                addAll(repeatIntervals(6, 180, 120, 1.07, 0.70, 186, 166, "Strong 3 min VO2 rep — drive arms and stay tall"))
+                add(WorkoutStep(480, 0.72, 0.65, 166, cue = "8 min easy cool-down"))
+            },
+        ),
+        StructuredWorkout(
+            id = "run-marathon-progression",
+            name = "Progressive Marathon Finish",
+            category = "Sweet Spot",
+            description = "40-minute negative-split progression stepping from Zone 2 up to marathon tempo (92% threshold).",
+            sport = SportType.OUTDOOR_RUN,
+            steps = listOf(
+                WorkoutStep(600, 0.76, 0.80, 172, cue = "Start relaxed and smooth"),
+                WorkoutStep(900, 0.84, 0.86, 175, cue = "Lift gently into steady aerobic cruise"),
+                WorkoutStep(600, 0.91, 0.93, 179, cue = "Lock into marathon pace — strong finish"),
+                WorkoutStep(300, 0.76, 0.68, 168, cue = "5 min cool-down jog"),
+            ),
+        ),
+        StructuredWorkout(
+            id = "run-treadmill-hills",
+            name = "Treadmill Hill Pyramid",
+            category = "Sweet Spot",
+            description = "Strength-building incline pyramid designed for FTMS treadmills — pair with 2% to 6% incline steps.",
+            sport = SportType.TREADMILL_RUN,
+            steps = listOf(
+                WorkoutStep(480, 0.74, 0.80, 172, cue = "8 min flat warm-up (1% incline)"),
+                WorkoutStep(240, 0.88, 0.88, 178, cue = "Climb 1 — raise incline to 3%"),
+                WorkoutStep(120, 0.72, 0.72, 168, cue = "Drop to 1% flat recovery"),
+                WorkoutStep(240, 0.92, 0.92, 180, cue = "Climb 2 — raise incline to 5%, quick turnover"),
+                WorkoutStep(120, 0.72, 0.72, 168, cue = "Drop to 1% flat recovery"),
+                WorkoutStep(180, 0.96, 0.96, 182, cue = "Summit push — 6% incline, short powerful strides"),
+                WorkoutStep(180, 0.72, 0.72, 168, cue = "Flat recovery"),
+                WorkoutStep(240, 0.88, 0.88, 178, cue = "Final 3% steady climb"),
+                WorkoutStep(360, 0.72, 0.65, 166, cue = "6 min flat cool-down"),
+            ),
+        ),
+        StructuredWorkout(
+            id = "builtin-test-run-20min",
+            name = "20-Min Threshold Pace Test",
+            category = "Test",
+            description = "Run 20 minutes evenly all-out on flat ground or 1% treadmill incline to calibrate your Threshold Pace.",
+            isTestProtocol = true,
+            sport = SportType.OUTDOOR_RUN,
+            steps = listOf(
+                WorkoutStep(600, 0.74, 0.82, 172, cue = "10 min easy warm-up + 2 quick strides"),
+                WorkoutStep(1200, 1.02, 1.02, 182, isAllOutSim = true, cue = "20 min sustained max-even pace — hold rhythm"),
+                WorkoutStep(480, 0.72, 0.65, 166, cue = "8 min cool-down jog"),
+            ),
         ),
     )
 

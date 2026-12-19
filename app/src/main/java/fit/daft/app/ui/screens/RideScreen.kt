@@ -1,6 +1,7 @@
 package fit.daft.app.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -31,7 +32,9 @@ import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DashboardCustomize
 import androidx.compose.material.icons.filled.DirectionsBike
+import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.GpsFixed
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VoiceOverOff
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -81,9 +85,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import fit.daft.app.R
+import fit.daft.app.data.GearItemEntity
+import fit.daft.app.domain.BeaconPrivacyMode
 import fit.daft.app.domain.CueLevel
+import fit.daft.app.domain.MetricTileId
 import fit.daft.app.domain.ReadinessState
+import fit.daft.app.domain.RunningMetricsEngine
+import fit.daft.app.domain.SportType
+import fit.daft.app.domain.TileGridDensity
 import fit.daft.app.domain.powerZoneFor
+import fit.daft.app.nostr.LiveBeaconState
 import fit.daft.app.sensors.BleConnectionState
 import fit.daft.app.sensors.GpsTelemetryState
 import fit.daft.app.sensors.TrainerMode
@@ -105,6 +116,8 @@ fun RideScreen(
     overview: TrainingOverviewState,
     ble: BleConnectionState,
     gps: GpsTelemetryState,
+    liveBeacon: LiveBeaconState,
+    gearItems: List<GearItemEntity>,
     ttsEnabled: Boolean,
     phoneLinkActive: Boolean,
     onStartResume: () -> Unit,
@@ -115,9 +128,18 @@ fun RideScreen(
     onToggleSim: () -> Unit,
     onToggleGps: (Boolean) -> Unit,
     onToggleTts: (Boolean) -> Unit,
+    onSelectSport: (SportType) -> Unit,
+    onSelectGear: (Long?) -> Unit,
     onModeChange: (TrainerMode) -> Unit,
     onToggleLock: () -> Unit,
     onAdjustTarget: (Int) -> Unit,
+    onAdjustTreadmillSpeed: (Double) -> Unit,
+    onAdjustTreadmillIncline: (Double) -> Unit,
+    onUpdateTileLayout: (SportType, List<MetricTileId>) -> Unit,
+    onUpdateTileDensity: (TileGridDensity) -> Unit,
+    onResetTileLayout: (SportType) -> Unit,
+    onToggleBeacon: () -> Unit,
+    onUpdateBeaconSettings: (BeaconPrivacyMode, Boolean) -> Unit,
     onClearWorkout: () -> Unit,
     onEasierWorkout: () -> Unit,
     onSwapRecovery: () -> Unit,
@@ -131,9 +153,22 @@ fun RideScreen(
     val context = LocalContext.current
     val ftp = overview.profile.ftp
     val weight = overview.profile.weightKg
+    val threshPace = overview.profile.thresholdPaceSecPerKm
+    val isRunning = ride.sportType.isRunning
     var rideTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Ride, 1 = Big Numbers, 2 = Analytics
     var showTrainerPanel by rememberSaveable { mutableStateOf(false) }
+    var showTileStudio by remember { mutableStateOf(false) }
+    var showBeaconDialog by remember { mutableStateOf(false) }
     var use3sPower by rememberSaveable { mutableStateOf(true) }
+
+    val activeTiles = if (isRunning) overview.profile.tileLayoutRunning else overview.profile.tileLayoutCycling
+    val sportGear = remember(gearItems, isRunning) {
+        val cat = if (isRunning) "RUNNING" else "CYCLING"
+        gearItems.filter { !it.retired && it.sportCategory == cat }
+    }
+    val selectedGear = remember(sportGear, ride.selectedGearId) {
+        sportGear.firstOrNull { it.id == ride.selectedGearId } ?: sportGear.firstOrNull()
+    }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -212,7 +247,80 @@ fun RideScreen(
                 )
             }
 
-            // Outdoor GPS, Voice Cues & PhoneLink LAN quick status strip
+            // Multi-Sport Selector (RIDE | RUN | TREAD) + Active Gear Pill
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SportType.entries.forEach { sport ->
+                        val selected = ride.sportType == sport
+                        Surface(
+                            onClick = { onSelectSport(sport) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("sport_switch_${sport.name.lowercase()}"),
+                            shape = RoundedCornerShape(4.dp),
+                            color = if (selected) colors.accent else colors.surface,
+                            border = BorderStroke(1.dp, if (selected) colors.accent else colors.line),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier.padding(horizontal = 6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (sport.isRunning) Icons.Default.DirectionsRun else Icons.Default.DirectionsBike,
+                                    contentDescription = stringResource(R.string.cd_sport_switch),
+                                    tint = if (selected) colors.onAccent else colors.muted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = sport.shortLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) colors.onAccent else colors.ink,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    if (sportGear.isNotEmpty()) {
+                        Surface(
+                            onClick = {
+                                val curIdx = sportGear.indexOfFirst { it.id == selectedGear?.id }
+                                val nextGear = sportGear[(curIdx + 1) % sportGear.size]
+                                onSelectGear(nextGear.id)
+                            },
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .height(48.dp)
+                                .testTag("active_gear_pill"),
+                            shape = RoundedCornerShape(4.dp),
+                            color = colors.surface,
+                            border = BorderStroke(1.dp, colors.line),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                            ) {
+                                Text(
+                                    text = selectedGear?.name ?: "Gear",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Outdoor GPS, Voice Cues, Live Beacon & PhoneLink LAN quick status strip
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -227,7 +335,7 @@ fun RideScreen(
                         border = BorderStroke(1.dp, if (gps.enabled) colors.good else colors.line),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
                         ) {
@@ -237,12 +345,12 @@ fun RideScreen(
                                 tint = if (gps.enabled) colors.good else colors.muted,
                                 modifier = Modifier.size(16.dp),
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
                                 text = when {
-                                    gps.enabled && gps.hasFix -> "GPS FIX" + if (gps.elevationGainM > 0) " ▲${gps.elevationGainM}m" else ""
-                                    gps.enabled -> "GPS SEARCH…"
-                                    else -> "GPS OFF"
+                                    gps.enabled && gps.hasFix -> "GPS" + if (gps.elevationGainM > 0) " ▲${gps.elevationGainM}m" else " FIX"
+                                    gps.enabled -> "GPS…"
+                                    else -> "GPS"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (gps.enabled) colors.good else colors.muted,
@@ -260,7 +368,7 @@ fun RideScreen(
                         border = BorderStroke(1.dp, if (ttsEnabled) colors.accent else colors.line),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
                         ) {
@@ -270,11 +378,39 @@ fun RideScreen(
                                 tint = if (ttsEnabled) colors.accent else colors.muted,
                                 modifier = Modifier.size(16.dp),
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
-                                text = if (ttsEnabled) "VOICE ON" else "VOICE OFF",
+                                text = if (ttsEnabled) "VOICE" else "MUTE",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (ttsEnabled) colors.accent else colors.muted,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = { showBeaconDialog = true },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("live_beacon_chip"),
+                        shape = RoundedCornerShape(4.dp),
+                        color = if (liveBeacon.active) colors.good.copy(alpha = 0.18f) else colors.surface,
+                        border = BorderStroke(1.dp, if (liveBeacon.active) colors.good else colors.line),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.WifiTethering,
+                                contentDescription = stringResource(R.string.cd_beacon),
+                                tint = if (liveBeacon.active) colors.good else colors.muted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (liveBeacon.active) "LIVE" else "BEACON",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (liveBeacon.active) colors.good else colors.muted,
                                 maxLines = 1,
                             )
                         }
@@ -289,16 +425,10 @@ fun RideScreen(
                             border = BorderStroke(1.dp, colors.good),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.WifiTethering,
-                                    contentDescription = stringResource(R.string.cd_phonelink),
-                                    tint = colors.good,
-                                    modifier = Modifier.size(16.dp),
-                                )
                                 Text(
                                     text = "LAN",
                                     style = MaterialTheme.typography.labelSmall,
@@ -310,19 +440,55 @@ fun RideScreen(
                 }
             }
 
-            // Expandable Trainer ERG / Resistance / Slope control panel
+            // Stale BLE Signal Watchdog Warning
+            if (ride.signalStale) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = colors.warn.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, colors.warn),
+                        modifier = Modifier.fillMaxWidth().testTag("stale_signal_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = colors.warn, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "SENSOR SIGNAL STALE · Checking Bluetooth reconnection…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.warn,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Expandable Trainer ERG / Resistance / Slope OR Treadmill Speed/Incline control panel
             item {
                 AnimatedVisibility(visible = showTrainerPanel) {
-                    TrainerControlPanel(
-                        mode = ride.trainerMode,
-                        locked = ride.modeLocked,
-                        powerTarget = ride.powerTarget,
-                        resistanceTarget = ride.resistanceTarget,
-                        slopeTarget = ride.slopeTarget,
-                        onModeChange = onModeChange,
-                        onToggleLock = onToggleLock,
-                        onAdjust = onAdjustTarget,
-                    )
+                    if (isRunning) {
+                        TreadmillControlPanel(
+                            targetSpeedKmh = ride.treadmillTargetSpeedKmh,
+                            inclinePct = ride.inclinePct,
+                            locked = ride.modeLocked,
+                            onToggleLock = onToggleLock,
+                            onAdjustSpeed = onAdjustTreadmillSpeed,
+                            onAdjustIncline = onAdjustTreadmillIncline,
+                        )
+                    } else {
+                        TrainerControlPanel(
+                            mode = ride.trainerMode,
+                            locked = ride.modeLocked,
+                            powerTarget = ride.powerTarget,
+                            resistanceTarget = ride.resistanceTarget,
+                            slopeTarget = ride.slopeTarget,
+                            onModeChange = onModeChange,
+                            onToggleLock = onToggleLock,
+                            onAdjust = onAdjustTarget,
+                        )
+                    }
                 }
             }
 
@@ -340,13 +506,14 @@ fun RideScreen(
                 }
             }
 
-            // Ride screen mode switcher (Ride / Big Numbers / Analytics)
+            // Ride screen mode switcher (Ride / Big Numbers / Analytics + Tile Studio button)
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    listOf("Ride", "Big Numbers", "Analytics").forEachIndexed { idx, label ->
+                    listOf(if (isRunning) "Run" else "Ride", "Big", "Stats").forEachIndexed { idx, label ->
                         val selected = rideTab == idx
                         Surface(
                             onClick = { rideTab = idx },
@@ -365,6 +532,25 @@ fun RideScreen(
                                     color = if (selected) colors.onAccent else colors.ink,
                                 )
                             }
+                        }
+                    }
+                    Surface(
+                        onClick = { showTileStudio = true },
+                        modifier = Modifier.height(48.dp).testTag("open_tile_studio_button"),
+                        shape = RoundedCornerShape(4.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.line),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DashboardCustomize,
+                                contentDescription = stringResource(R.string.cd_tile_studio),
+                                tint = colors.accent,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
                 }
@@ -417,69 +603,45 @@ fun RideScreen(
 
             when (rideTab) {
                 0 -> {
-                    // Hero Power Tile (colored by current power zone)
+                    // Hero Tile: Running Pace (with GAP & Run Zone) OR Cycling Power (with Power Zone)
                     item {
-                        HeroPowerTile(
-                            power = displayedPower,
-                            is3s = use3sPower,
-                            ftp = ftp,
-                            weightKg = weight,
-                            zoneLabel = "${activeZone.short} · ${activeZone.label}",
-                            zoneColor = zoneColor,
-                            targetWatts = if (ride.trainerMode == TrainerMode.ERG) ride.powerTarget else null,
-                            onToggleSmoothing = { use3sPower = !use3sPower },
-                        )
+                        if (isRunning) {
+                            val targetPace = ride.activeStep?.let {
+                                RunningMetricsEngine.targetPaceSecForStep(it.targetFtpFraction, threshPace)
+                            }
+                            HeroRunningPaceTile(
+                                paceSecPerKm = ride.currentPaceSecPerKm,
+                                gapSecPerKm = ride.gapSecPerKm,
+                                thresholdPaceSecPerKm = threshPace,
+                                speedKmh = ride.speedKmh,
+                                inclinePct = ride.inclinePct,
+                                isTreadmill = ride.sportType == SportType.TREADMILL_RUN,
+                                targetPaceSecPerKm = targetPace,
+                                onTapPanel = { showTrainerPanel = !showTrainerPanel },
+                            )
+                        } else {
+                            HeroPowerTile(
+                                power = displayedPower,
+                                is3s = use3sPower,
+                                ftp = ftp,
+                                weightKg = weight,
+                                zoneLabel = "${activeZone.short} · ${activeZone.label}",
+                                zoneColor = zoneColor,
+                                targetWatts = if (ride.trainerMode == TrainerMode.ERG) ride.powerTarget else null,
+                                onToggleSmoothing = { use3sPower = !use3sPower },
+                            )
+                        }
                     }
 
-                    // Primary Telemetry Grid (2x2)
+                    // Customizable Dynamic Telemetry Grid (Tile Studio)
                     item {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                MetricTile(
-                                    label = "Heart Rate",
-                                    value = if (ride.heartRate > 0) "${ride.heartRate}" else "--",
-                                    unit = "bpm",
-                                    valueColor = colors.hr,
-                                    subtitle = if (ride.summary.avgHr > 0) "Avg ${ride.summary.avgHr.roundToInt()}" else null,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                MetricTile(
-                                    label = "Cadence",
-                                    value = if (ride.cadence > 0) "${ride.cadence}" else "--",
-                                    unit = "rpm",
-                                    valueColor = colors.cadence,
-                                    subtitle = ride.activeStep?.step?.targetCadence?.let { "Target $it rpm" }
-                                        ?: if (ride.summary.avgCadence > 0) "Avg ${ride.summary.avgCadence.roundToInt()}" else null,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                MetricTile(
-                                    label = "Elapsed",
-                                    value = formatDuration(ride.elapsedSec),
-                                    subtitle = "Lap ${ride.lapCount} · ${"%.1f".format(ride.distanceKm)} km",
-                                    modifier = Modifier.weight(1f),
-                                )
-                                val targetStr = when (ride.trainerMode) {
-                                    TrainerMode.ERG -> "${ride.powerTarget}"
-                                    TrainerMode.RESISTANCE -> "${ride.resistanceTarget}"
-                                    TrainerMode.SLOPE -> "${"%.1f".format(ride.slopeTarget)}"
-                                }
-                                val targetUnit = when (ride.trainerMode) {
-                                    TrainerMode.ERG -> "W"
-                                    TrainerMode.RESISTANCE -> "%"
-                                    TrainerMode.SLOPE -> "% grade"
-                                }
-                                MetricTile(
-                                    label = ride.trainerMode.label,
-                                    value = targetStr,
-                                    unit = targetUnit,
-                                    valueColor = colors.accent,
-                                    subtitle = "${"%.1f".format(ride.speedKmh)} km/h",
-                                    modifier = Modifier.weight(1f).clickable { showTrainerPanel = !showTrainerPanel },
-                                )
-                            }
-                        }
+                        DynamicTelemetryTileGrid(
+                            tiles = activeTiles,
+                            density = overview.profile.tileGridDensity,
+                            ride = ride,
+                            thresholdPaceSecPerKm = threshPace,
+                            onOpenTrainerPanel = { showTrainerPanel = !showTrainerPanel },
+                        )
                     }
 
                     // W'bal Anaerobic Reserve Bar
@@ -522,18 +684,31 @@ fun RideScreen(
                 }
 
                 1 -> {
-                    // Big Numbers Handlebar View
+                    // Big Numbers Handlebar / Treadmill View
                     item {
-                        HeroPowerTile(
-                            power = displayedPower,
-                            is3s = use3sPower,
-                            ftp = ftp,
-                            weightKg = weight,
-                            zoneLabel = "${activeZone.short} · ${activeZone.label}",
-                            zoneColor = zoneColor,
-                            targetWatts = if (ride.trainerMode == TrainerMode.ERG) ride.powerTarget else null,
-                            onToggleSmoothing = { use3sPower = !use3sPower },
-                        )
+                        if (isRunning) {
+                            HeroRunningPaceTile(
+                                paceSecPerKm = ride.currentPaceSecPerKm,
+                                gapSecPerKm = ride.gapSecPerKm,
+                                thresholdPaceSecPerKm = threshPace,
+                                speedKmh = ride.speedKmh,
+                                inclinePct = ride.inclinePct,
+                                isTreadmill = ride.sportType == SportType.TREADMILL_RUN,
+                                targetPaceSecPerKm = null,
+                                onTapPanel = { showTrainerPanel = !showTrainerPanel },
+                            )
+                        } else {
+                            HeroPowerTile(
+                                power = displayedPower,
+                                is3s = use3sPower,
+                                ftp = ftp,
+                                weightKg = weight,
+                                zoneLabel = "${activeZone.short} · ${activeZone.label}",
+                                zoneColor = zoneColor,
+                                targetWatts = if (ride.trainerMode == TrainerMode.ERG) ride.powerTarget else null,
+                                onToggleSmoothing = { use3sPower = !use3sPower },
+                            )
+                        }
                     }
                     item {
                         DaftCard {
@@ -542,7 +717,11 @@ fun RideScreen(
                                 horizontalArrangement = Arrangement.SpaceAround,
                             ) {
                                 BigMetricColumn("HEART RATE", if (ride.heartRate > 0) "${ride.heartRate}" else "--", "BPM", colors.hr)
-                                BigMetricColumn("CADENCE", if (ride.cadence > 0) "${ride.cadence}" else "--", "RPM", colors.cadence)
+                                if (isRunning) {
+                                    BigMetricColumn("CADENCE", if (ride.runCadenceSpm > 0) "${ride.runCadenceSpm}" else "--", "SPM", colors.cadence)
+                                } else {
+                                    BigMetricColumn("CADENCE", if (ride.cadence > 0) "${ride.cadence}" else "--", "RPM", colors.cadence)
+                                }
                             }
                             HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = colors.line)
                             Row(
@@ -550,21 +729,36 @@ fun RideScreen(
                                 horizontalArrangement = Arrangement.SpaceAround,
                             ) {
                                 BigMetricColumn("ELAPSED", formatDuration(ride.elapsedSec), "TIME", colors.ink)
-                                BigMetricColumn("W′BAL", "${(ride.summary.wBalPct * 100).roundToInt()}%", "RESERVE", colors.wbal)
+                                if (isRunning) {
+                                    BigMetricColumn("DISTANCE", "%.2f".format(ride.distanceKm), "KM", colors.good)
+                                } else {
+                                    BigMetricColumn("W′BAL", "${(ride.summary.wBalPct * 100).roundToInt()}%", "RESERVE", colors.wbal)
+                                }
                             }
                         }
                     }
                     item {
-                        TrainerControlPanel(
-                            mode = ride.trainerMode,
-                            locked = ride.modeLocked,
-                            powerTarget = ride.powerTarget,
-                            resistanceTarget = ride.resistanceTarget,
-                            slopeTarget = ride.slopeTarget,
-                            onModeChange = onModeChange,
-                            onToggleLock = onToggleLock,
-                            onAdjust = onAdjustTarget,
-                        )
+                        if (isRunning) {
+                            TreadmillControlPanel(
+                                targetSpeedKmh = ride.treadmillTargetSpeedKmh,
+                                inclinePct = ride.inclinePct,
+                                locked = ride.modeLocked,
+                                onToggleLock = onToggleLock,
+                                onAdjustSpeed = onAdjustTreadmillSpeed,
+                                onAdjustIncline = onAdjustTreadmillIncline,
+                            )
+                        } else {
+                            TrainerControlPanel(
+                                mode = ride.trainerMode,
+                                locked = ride.modeLocked,
+                                powerTarget = ride.powerTarget,
+                                resistanceTarget = ride.resistanceTarget,
+                                slopeTarget = ride.slopeTarget,
+                                onModeChange = onModeChange,
+                                onToggleLock = onToggleLock,
+                                onAdjust = onAdjustTarget,
+                            )
+                        }
                     }
                 }
 
@@ -659,6 +853,38 @@ fun RideScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
+        )
+    }
+
+    if (showTileStudio) {
+        TileStudioDialog(
+            sport = ride.sportType,
+            currentTiles = activeTiles,
+            currentDensity = overview.profile.tileGridDensity,
+            onSaveTiles = { newTiles -> onUpdateTileLayout(ride.sportType, newTiles) },
+            onChangeDensity = onUpdateTileDensity,
+            onReset = { onResetTileLayout(ride.sportType) },
+            onDismiss = { showTileStudio = false },
+        )
+    }
+
+    if (showBeaconDialog) {
+        LiveBeaconDialog(
+            beacon = liveBeacon,
+            defaultPrivacy = overview.profile.beaconPrivacy,
+            defaultIncludeTelemetry = overview.profile.beaconIncludeTelemetry,
+            onToggleBeacon = onToggleBeacon,
+            onUpdateSettings = onUpdateBeaconSettings,
+            onShareStatusText = { text ->
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                runCatching {
+                    context.startActivity(Intent.createChooser(share, "Share Live Beacon"))
+                }
+            },
+            onDismiss = { showBeaconDialog = false },
         )
     }
 }

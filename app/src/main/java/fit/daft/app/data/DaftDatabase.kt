@@ -58,6 +58,12 @@ data class RideRecordEntity(
     val stravaActivityId: String? = null,
     val intervalsActivityId: String? = null,
     val nostrEventId: String? = null,
+    val sportType: String = "CYCLING",
+    val avgPaceSecPerKm: Int = 0,
+    val gapSecPerKm: Int = 0,
+    val inclineAvgPct: Double = 0.0,
+    val gearId: Long? = null,
+    val beaconEventId: String? = null,
 )
 
 @Serializable
@@ -126,6 +132,39 @@ data class NostrRelayEntity(
     @PrimaryKey val url: String,
     val readEnabled: Boolean = true,
     val writeEnabled: Boolean = true,
+)
+
+@Serializable
+@Entity(tableName = "gear_items")
+data class GearItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val sportCategory: String, // "CYCLING" or "RUNNING"
+    val brandModel: String = "",
+    val isDefault: Boolean = false,
+    val totalDistanceKm: Double = 0.0,
+    val totalHours: Double = 0.0,
+    val maxLifespanKm: Double = 0.0, // e.g. 600 km for running shoes, 0 = unlimited for bikes
+    val retired: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+@Entity(tableName = "gear_components")
+data class GearComponentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val gearId: Long,
+    val name: String,
+    val serviceIntervalKm: Double,
+    val accumulatedKm: Double = 0.0,
+    val lastServicedDayIso: String = "",
+)
+
+@Serializable
+@Entity(tableName = "quest_claims")
+data class QuestClaimEntity(
+    @PrimaryKey val questKey: String,
+    val claimedDayIso: String,
 )
 
 @Dao
@@ -254,6 +293,66 @@ interface NostrDao {
     suspend fun deleteRelay(url: String)
 }
 
+@Dao
+interface GearDao {
+    @Query("SELECT * FROM gear_items ORDER BY retired ASC, isDefault DESC, createdAtMs ASC")
+    fun observeGearItems(): Flow<List<GearItemEntity>>
+
+    @Query("SELECT * FROM gear_items ORDER BY createdAtMs ASC")
+    suspend fun getAllGearOnce(): List<GearItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertGear(item: GearItemEntity): Long
+
+    @Query("UPDATE gear_items SET isDefault = 0 WHERE sportCategory = :sportCategory")
+    suspend fun clearDefaultForSport(sportCategory: String)
+
+    @Query("UPDATE gear_items SET isDefault = 1 WHERE id = :id")
+    suspend fun setDefaultGear(id: Long)
+
+    @Query("UPDATE gear_items SET retired = :retired, isDefault = CASE WHEN :retired = 1 THEN 0 ELSE isDefault END WHERE id = :id")
+    suspend fun setGearRetired(id: Long, retired: Boolean)
+
+    @Query("UPDATE gear_items SET totalDistanceKm = totalDistanceKm + :distanceKm, totalHours = totalHours + :hours WHERE id = :id")
+    suspend fun addGearUsage(id: Long, distanceKm: Double, hours: Double)
+
+    @Query("DELETE FROM gear_items WHERE id = :id")
+    suspend fun deleteGear(id: Long)
+
+    @Query("SELECT * FROM gear_components ORDER BY gearId ASC, id ASC")
+    fun observeGearComponents(): Flow<List<GearComponentEntity>>
+
+    @Query("SELECT * FROM gear_components ORDER BY id ASC")
+    suspend fun getAllComponentsOnce(): List<GearComponentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertComponent(component: GearComponentEntity): Long
+
+    @Query("UPDATE gear_components SET accumulatedKm = accumulatedKm + :distanceKm WHERE gearId = :gearId")
+    suspend fun addComponentDistanceForGear(gearId: Long, distanceKm: Double)
+
+    @Query("UPDATE gear_components SET accumulatedKm = 0.0, lastServicedDayIso = :dayIso WHERE id = :componentId")
+    suspend fun resetComponentService(componentId: Long, dayIso: String)
+
+    @Query("DELETE FROM gear_components WHERE id = :componentId")
+    suspend fun deleteComponent(componentId: Long)
+
+    @Query("DELETE FROM gear_components WHERE gearId = :gearId")
+    suspend fun deleteComponentsForGear(gearId: Long)
+}
+
+@Dao
+interface QuestDao {
+    @Query("SELECT * FROM quest_claims ORDER BY claimedDayIso DESC")
+    fun observeClaims(): Flow<List<QuestClaimEntity>>
+
+    @Query("SELECT * FROM quest_claims")
+    suspend fun getAllClaimsOnce(): List<QuestClaimEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertClaim(claim: QuestClaimEntity)
+}
+
 @Database(
     entities = [
         RideRecordEntity::class,
@@ -263,8 +362,11 @@ interface NostrDao {
         NostrFollowEntity::class,
         NostrFeedEventEntity::class,
         NostrRelayEntity::class,
+        GearItemEntity::class,
+        GearComponentEntity::class,
+        QuestClaimEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class DaftDatabase : RoomDatabase() {
@@ -273,6 +375,8 @@ abstract class DaftDatabase : RoomDatabase() {
     abstract fun healthDao(): HealthDao
     abstract fun customWorkoutDao(): CustomWorkoutDao
     abstract fun nostrDao(): NostrDao
+    abstract fun gearDao(): GearDao
+    abstract fun questDao(): QuestDao
 
     companion object {
         @Volatile
@@ -325,6 +429,53 @@ abstract class DaftDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE rides ADD COLUMN sportType TEXT NOT NULL DEFAULT 'CYCLING'")
+                db.execSQL("ALTER TABLE rides ADD COLUMN avgPaceSecPerKm INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE rides ADD COLUMN gapSecPerKm INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE rides ADD COLUMN inclineAvgPct REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE rides ADD COLUMN gearId INTEGER")
+                db.execSQL("ALTER TABLE rides ADD COLUMN beaconEventId TEXT")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS gear_items (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL,
+                        sportCategory TEXT NOT NULL,
+                        brandModel TEXT NOT NULL,
+                        isDefault INTEGER NOT NULL,
+                        totalDistanceKm REAL NOT NULL,
+                        totalHours REAL NOT NULL,
+                        maxLifespanKm REAL NOT NULL,
+                        retired INTEGER NOT NULL,
+                        createdAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS gear_components (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        gearId INTEGER NOT NULL,
+                        name TEXT NOT NULL,
+                        serviceIntervalKm REAL NOT NULL,
+                        accumulatedKm REAL NOT NULL,
+                        lastServicedDayIso TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS quest_claims (
+                        questKey TEXT NOT NULL PRIMARY KEY,
+                        claimedDayIso TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): DaftDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -332,7 +483,7 @@ abstract class DaftDatabase : RoomDatabase() {
                     DaftDatabase::class.java,
                     "daft_fit_local.db",
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

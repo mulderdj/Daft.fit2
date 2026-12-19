@@ -57,11 +57,14 @@ import fit.daft.app.data.DaftPalette
 import fit.daft.app.data.NostrRelayEntity
 import fit.daft.app.data.RiderProfile
 import fit.daft.app.data.ThemeMode
+import fit.daft.app.domain.RunningMetricsEngine
 import fit.daft.app.nostr.NostrIdentityState
 import fit.daft.app.phonelink.PhoneLinkState
 import fit.daft.app.sensors.BleConnectionState
 import fit.daft.app.sensors.ScannedSensor
 import fit.daft.app.sync.ConnectorStatusState
+import fit.daft.app.sync.GarminConnectorState
+import fit.daft.app.sync.HealthConnectState
 import fit.daft.app.ui.components.DaftCard
 import fit.daft.app.ui.theme.LocalDaftColors
 import fit.daft.app.ui.theme.daftColorsFor
@@ -72,6 +75,8 @@ fun SettingsScreen(
     ble: BleConnectionState,
     simulatorEnabled: Boolean,
     connectors: ConnectorStatusState,
+    healthConnect: HealthConnectState,
+    garmin: GarminConnectorState,
     nostrIdentity: NostrIdentityState,
     nostrRelays: List<NostrRelayEntity>,
     phoneLink: PhoneLinkState,
@@ -84,12 +89,23 @@ fun SettingsScreen(
     onConnectSensor: (ScannedSensor) -> Unit,
     onDisconnectSensors: () -> Unit,
     onToggleSimulator: () -> Unit,
+    onSaveStravaCredentials: (clientId: String, clientSecret: String) -> Unit,
     onConnectStrava: () -> Unit,
     onSyncStrava: () -> Unit,
     onDisconnectStrava: () -> Unit,
+    onSaveIntervalsCredentials: (clientId: String, clientSecret: String) -> Unit,
     onConnectIntervals: () -> Unit,
     onSyncIntervals: () -> Unit,
     onDisconnectIntervals: () -> Unit,
+    onRefreshHealthConnect: () -> Unit,
+    onSyncHealthConnect: () -> Unit,
+    onSaveGarminCredentials: (clientId: String, clientSecret: String) -> Unit,
+    onConnectGarmin: () -> Unit,
+    onDisconnectGarmin: () -> Unit,
+    onImportGarminFile: (Uri) -> Unit,
+    onPickBackupFolder: (Uri) -> Unit,
+    onBackupNowSaf: () -> Unit,
+    onClearBackupFolder: () -> Unit,
     onGenerateNostr: () -> Unit,
     onImportNsec: (String) -> Unit,
     onExportNsec: () -> String?,
@@ -112,6 +128,9 @@ fun SettingsScreen(
     var wPrimeInput by remember(profile.wPrimeJ) { mutableStateOf((profile.wPrimeJ / 1000).toString()) }
     var maxHrInput by remember(profile.maxHr) { mutableStateOf(profile.maxHr.toString()) }
     var restHrInput by remember(profile.restingHr) { mutableStateOf(profile.restingHr.toString()) }
+    var threshPaceInput by remember(profile.thresholdPaceSecPerKm) {
+        mutableStateOf(RunningMetricsEngine.formatPace(profile.thresholdPaceSecPerKm))
+    }
     var blePermissionDenied by remember { mutableStateOf(false) }
 
     val blePermissions = remember {
@@ -170,12 +189,38 @@ fun SettingsScreen(
         item {
             ConnectedServicesCard(
                 connectors = connectors,
+                onSaveStravaCredentials = onSaveStravaCredentials,
                 onConnectStrava = onConnectStrava,
                 onSyncStrava = onSyncStrava,
                 onDisconnectStrava = onDisconnectStrava,
+                onSaveIntervalsCredentials = onSaveIntervalsCredentials,
                 onConnectIntervals = onConnectIntervals,
                 onSyncIntervals = onSyncIntervals,
                 onDisconnectIntervals = onDisconnectIntervals,
+            )
+        }
+
+        // Android Health Connect & Garmin Connect (PKCE OAuth + FIT/JSON Import)
+        item {
+            HealthConnectAndGarminCard(
+                healthConnect = healthConnect,
+                garmin = garmin,
+                onRefreshHealthConnect = onRefreshHealthConnect,
+                onSyncHealthConnect = onSyncHealthConnect,
+                onSaveGarminCredentials = onSaveGarminCredentials,
+                onConnectGarmin = onConnectGarmin,
+                onDisconnectGarmin = onDisconnectGarmin,
+                onImportGarminFile = onImportGarminFile,
+            )
+        }
+
+        // Zero-Permission Local Sync & Backup Folder (SAF)
+        item {
+            SafBackupFolderCard(
+                backupFolderUri = profile.backupFolderUri.orEmpty(),
+                onPickFolder = onPickBackupFolder,
+                onBackupNow = onBackupNowSaf,
+                onClearFolder = onClearBackupFolder,
             )
         }
 
@@ -206,9 +251,27 @@ fun SettingsScreen(
             )
         }
 
-        // Bluetooth LE Sensors & Simulator
+        // Bluetooth LE Sensors (3 Concurrent Slots: Trainer/Treadmill + Aux Power/RSC/CSC + HR) & Simulator
         item {
-            DaftCard(accentBarColor = if (ble.trainerConnected || ble.hrConnected) colors.good else colors.accent) {
+            val anyConnected = ble.trainerConnected || ble.auxConnected || ble.hrConnected
+            val connectedSummary = remember(ble) {
+                buildList {
+                    if (ble.trainerConnected) {
+                        val bat = ble.trainerBatteryPct?.let { " ($it%)" } ?: ""
+                        val role = if (ble.treadmillConnected) "Treadmill" else "Trainer"
+                        add("$role: ${ble.trainerName}$bat")
+                    }
+                    if (ble.auxConnected) {
+                        val bat = ble.auxBatteryPct?.let { " ($it%)" } ?: ""
+                        add("Aux: ${ble.auxName}$bat")
+                    }
+                    if (ble.hrConnected) {
+                        val bat = ble.hrBatteryPct?.let { " ($it%)" } ?: ""
+                        add("HR: ${ble.hrName}$bat")
+                    }
+                }.joinToString(" · ")
+            }
+            DaftCard(accentBarColor = if (anyConnected) colors.good else colors.accent) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -216,19 +279,14 @@ fun SettingsScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(
-                            imageVector = if (ble.trainerConnected) Icons.Default.BluetoothConnected else Icons.Default.BluetoothSearching,
+                            imageVector = if (anyConnected) Icons.Default.BluetoothConnected else Icons.Default.BluetoothSearching,
                             contentDescription = null,
-                            tint = if (ble.trainerConnected) colors.good else colors.accent,
+                            tint = if (anyConnected) colors.good else colors.accent,
                         )
                         Column {
-                            Text("BLUETOOTH LE SENSORS", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+                            Text("BLUETOOTH LE SENSORS (3 SLOTS)", style = MaterialTheme.typography.labelMedium, color = colors.muted)
                             Text(
-                                text = when {
-                                    ble.trainerConnected && ble.hrConnected -> "${ble.trainerName} + ${ble.hrName}"
-                                    ble.trainerConnected -> "Trainer: ${ble.trainerName}"
-                                    ble.hrConnected -> "HR: ${ble.hrName}"
-                                    else -> "FTMS Smart Trainers · Power Meters · HR Straps"
-                                },
+                                text = connectedSummary.ifEmpty { "FTMS Trainers & Treadmills · Power · RSC Footpods · CSC · HR" },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.ink,
                             )
@@ -259,7 +317,7 @@ fun SettingsScreen(
                     ) {
                         Text(if (ble.isScanning) "STOP SCAN" else "SCAN SENSORS", style = MaterialTheme.typography.labelLarge)
                     }
-                    if (ble.trainerConnected || ble.hrConnected) {
+                    if (anyConnected) {
                         OutlinedButton(
                             onClick = onDisconnectSensors,
                             modifier = Modifier.height(48.dp).testTag("ble_disconnect_button"),
@@ -282,8 +340,11 @@ fun SettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(dev.name, style = MaterialTheme.typography.titleMedium, color = colors.ink)
                                 val tags = buildList {
-                                    if (dev.isTrainer) add("FTMS Trainer")
+                                    if (dev.isTreadmill) add("FTMS Treadmill")
+                                    else if (dev.isTrainer) add("FTMS Trainer")
                                     if (dev.isPowerMeter) add("Power")
+                                    if (dev.isRscFootpod) add("RSC Footpod")
+                                    if (dev.isCscSensor) add("CSC")
                                     if (dev.isHeartRate) add("HR")
                                 }.joinToString(" · ")
                                 Text("$tags · ${dev.rssi} dBm", style = MaterialTheme.typography.labelSmall, color = colors.muted)
@@ -381,6 +442,14 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = threshPaceInput,
+                    onValueChange = { threshPaceInput = it },
+                    label = { Text("Threshold Run Pace (min:sec /km, e.g. 4:30)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("settings_threshold_pace_input"),
+                )
                 Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -414,6 +483,7 @@ fun SettingsScreen(
                 Spacer(Modifier.height(12.dp))
                 Button(
                     onClick = {
+                        val parsedPace = RunningMetricsEngine.parsePaceToSec(threshPaceInput)
                         onUpdateProfile { cur ->
                             cur.copy(
                                 name = nameInput.trim().ifEmpty { "Rider" },
@@ -422,9 +492,10 @@ fun SettingsScreen(
                                 wPrimeJ = (wPrimeInput.toIntOrNull()?.times(1000)) ?: cur.wPrimeJ,
                                 maxHr = maxHrInput.toIntOrNull() ?: cur.maxHr,
                                 restingHr = restHrInput.toIntOrNull() ?: cur.restingHr,
+                                thresholdPaceSecPerKm = parsedPace ?: cur.thresholdPaceSecPerKm,
                             )
                         }
-                        onShowToast("Saved rider profile")
+                        onShowToast("Saved athlete profile")
                     },
                     modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_profile_button"),
                     shape = RoundedCornerShape(4.dp),

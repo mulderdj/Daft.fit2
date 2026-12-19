@@ -41,6 +41,10 @@ data class PhoneLinkTelemetrySnapshot(
     val elapsedSec: Int,
     val tss: Double,
     val wBalPct: Int,
+    val sportType: String = "CYCLING",
+    val paceLabel: String = "—:—",
+    val inclinePct: Double = 0.0,
+    val beaconActive: Boolean = false,
 )
 
 /**
@@ -173,7 +177,11 @@ class PhoneLinkServer(
                         append(""""distanceKm":${"%.2f".format(snap.distanceKm)},""")
                         append(""""elapsedSec":${snap.elapsedSec},""")
                         append(""""tss":${"%.1f".format(snap.tss)},""")
-                        append(""""wBalPct":${snap.wBalPct}""")
+                        append(""""wBalPct":${snap.wBalPct},""")
+                        append(""""sportType":"${esc(snap.sportType)}",""")
+                        append(""""paceLabel":"${esc(snap.paceLabel)}",""")
+                        append(""""inclinePct":${"%.1f".format(snap.inclinePct)},""")
+                        append(""""beaconActive":${snap.beaconActive}""")
                         append('}')
                     }
                     writeResponse(out, 200, "application/json", json)
@@ -312,12 +320,14 @@ class PhoneLinkServer(
                 const res = await fetch('/api/telemetry', { headers: { 'X-Daft-Pin': activePin } });
                 if (!res.ok) { document.getElementById('conn').textContent = 'Invalid PIN'; return; }
                 const d = await res.json();
-                document.getElementById('conn').textContent = d.status + ' · ' + d.distanceKm + ' km';
-                document.getElementById('workout').textContent = d.workoutName + ' · ' + d.trainerMode;
-                document.getElementById('p').textContent = d.power3s + ' W';
+                const isRun = d.sportType && d.sportType.indexOf('RUN') !== -1;
+                const beaconTag = d.beaconActive ? ' · BEACON LIVE' : '';
+                document.getElementById('conn').textContent = d.status + ' · ' + d.distanceKm + ' km' + beaconTag;
+                document.getElementById('workout').textContent = d.workoutName + ' · ' + (isRun ? d.sportType : d.trainerMode);
+                document.getElementById('p').textContent = isRun ? (d.paceLabel + ' /km') : (d.power3s + ' W');
                 document.getElementById('hr').textContent = d.heartRate > 0 ? d.heartRate + ' bpm' : '--';
-                document.getElementById('cad').textContent = d.cadence + ' rpm';
-                document.getElementById('tgt').textContent = d.targetLabel;
+                document.getElementById('cad').textContent = d.cadence + (isRun ? ' spm' : ' rpm');
+                document.getElementById('tgt').textContent = isRun ? (d.inclinePct + '% inc') : d.targetLabel;
                 document.getElementById('wb').textContent = d.wBalPct + '%';
                 document.getElementById('tss').textContent = d.tss;
               } catch (e) { document.getElementById('conn').textContent = 'Disconnected'; }

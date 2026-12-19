@@ -12,7 +12,7 @@ import kotlinx.serialization.json.Json
 
 @Serializable
 data class DaftBackupSnapshot(
-    val version: Int = 1,
+    val version: Int = 2,
     val exportedAtMs: Long,
     val rides: List<RideRecordEntity>,
     val plannedWorkouts: List<PlannedWorkoutEntity>,
@@ -20,6 +20,9 @@ data class DaftBackupSnapshot(
     val customWorkouts: List<CustomWorkoutEntity>,
     val nostrFollows: List<NostrFollowEntity>,
     val nostrRelays: List<NostrRelayEntity>,
+    val gearItems: List<GearItemEntity> = emptyList(),
+    val gearComponents: List<GearComponentEntity> = emptyList(),
+    val questClaims: List<QuestClaimEntity> = emptyList(),
 )
 
 class DaftRepository(
@@ -50,6 +53,9 @@ class DaftRepository(
     val nostrFollows: Flow<List<NostrFollowEntity>> = db.nostrDao().observeFollows()
     val nostrFeedEvents: Flow<List<NostrFeedEventEntity>> = db.nostrDao().observeFeedEvents()
     val nostrRelays: Flow<List<NostrRelayEntity>> = db.nostrDao().observeRelays()
+    val gearItems: Flow<List<GearItemEntity>> = db.gearDao().observeGearItems()
+    val gearComponents: Flow<List<GearComponentEntity>> = db.gearDao().observeGearComponents()
+    val questClaims: Flow<List<QuestClaimEntity>> = db.questDao().observeClaims()
 
     fun observeRide(id: Long): Flow<RideRecordEntity?> = db.rideDao().observeRide(id)
 
@@ -159,8 +165,105 @@ class DaftRepository(
         if (events.isNotEmpty()) db.nostrDao().upsertFeedEvents(events)
     }
 
+    suspend fun ensureDefaultGear() {
+        val current = db.gearDao().getAllGearOnce()
+        if (current.isEmpty()) {
+            val bikeId = db.gearDao().insertGear(
+                GearItemEntity(
+                    name = "Primary Road Bike",
+                    sportCategory = "CYCLING",
+                    brandModel = "Road / Smart Trainer",
+                    isDefault = true,
+                    maxLifespanKm = 0.0,
+                ),
+            )
+            db.gearDao().insertComponent(GearComponentEntity(gearId = bikeId, name = "Chain", serviceIntervalKm = 2500.0))
+            db.gearDao().insertComponent(GearComponentEntity(gearId = bikeId, name = "Rear Tire", serviceIntervalKm = 4000.0))
+            db.gearDao().insertComponent(GearComponentEntity(gearId = bikeId, name = "Brake Pads", serviceIntervalKm = 3000.0))
+
+            val shoeId = db.gearDao().insertGear(
+                GearItemEntity(
+                    name = "Daily Trainer Shoes",
+                    sportCategory = "RUNNING",
+                    brandModel = "Road Running",
+                    isDefault = true,
+                    maxLifespanKm = 650.0,
+                ),
+            )
+            db.gearDao().insertComponent(GearComponentEntity(gearId = shoeId, name = "Midsole Cushion", serviceIntervalKm = 650.0))
+        }
+    }
+
+    suspend fun getAllGearOnce(): List<GearItemEntity> = db.gearDao().getAllGearOnce()
+
+    suspend fun addGearItem(
+        name: String,
+        sportCategory: String,
+        brandModel: String,
+        maxLifespanKm: Double,
+        makeDefault: Boolean,
+    ): Long {
+        if (makeDefault) db.gearDao().clearDefaultForSport(sportCategory)
+        val id = db.gearDao().insertGear(
+            GearItemEntity(
+                name = name.trim(),
+                sportCategory = sportCategory,
+                brandModel = brandModel.trim(),
+                isDefault = makeDefault,
+                maxLifespanKm = maxLifespanKm.coerceAtLeast(0.0),
+            ),
+        )
+        if (sportCategory == "CYCLING") {
+            db.gearDao().insertComponent(GearComponentEntity(gearId = id, name = "Chain", serviceIntervalKm = 2500.0))
+            db.gearDao().insertComponent(GearComponentEntity(gearId = id, name = "Tires", serviceIntervalKm = 4000.0))
+        } else if (maxLifespanKm > 0) {
+            db.gearDao().insertComponent(GearComponentEntity(gearId = id, name = "Midsole Foam", serviceIntervalKm = maxLifespanKm))
+        }
+        return id
+    }
+
+    suspend fun setDefaultGear(id: Long, sportCategory: String) {
+        db.gearDao().clearDefaultForSport(sportCategory)
+        db.gearDao().setDefaultGear(id)
+    }
+
+    suspend fun setGearRetired(id: Long, retired: Boolean) = db.gearDao().setGearRetired(id, retired)
+
+    suspend fun deleteGearItem(id: Long) {
+        db.gearDao().deleteComponentsForGear(id)
+        db.gearDao().deleteGear(id)
+    }
+
+    suspend fun addGearComponent(gearId: Long, name: String, serviceIntervalKm: Double) {
+        db.gearDao().insertComponent(
+            GearComponentEntity(
+                gearId = gearId,
+                name = name.trim(),
+                serviceIntervalKm = serviceIntervalKm.coerceAtLeast(50.0),
+            ),
+        )
+    }
+
+    suspend fun logComponentService(componentId: Long, dayIso: String) =
+        db.gearDao().resetComponentService(componentId, dayIso)
+
+    suspend fun deleteGearComponent(componentId: Long) = db.gearDao().deleteComponent(componentId)
+
+    suspend fun recordGearMileage(gearId: Long, distanceKm: Double, durationSec: Int) {
+        if (distanceKm <= 0.0 && durationSec <= 0) return
+        val hours = durationSec / 3600.0
+        db.gearDao().addGearUsage(gearId, distanceKm, hours)
+        if (distanceKm > 0.0) {
+            db.gearDao().addComponentDistanceForGear(gearId, distanceKm)
+        }
+    }
+
+    suspend fun claimQuest(questKey: String, dayIso: String) =
+        db.questDao().upsertClaim(QuestClaimEntity(questKey = questKey, claimedDayIso = dayIso))
+
     suspend fun createBackupSnapshotJson(): String {
         val snapshot = DaftBackupSnapshot(
+            version = 2,
             exportedAtMs = System.currentTimeMillis(),
             rides = db.rideDao().getAllRidesOnce(),
             plannedWorkouts = db.planDao().getAllPlansOnce(),
@@ -168,6 +271,9 @@ class DaftRepository(
             customWorkouts = db.customWorkoutDao().getAllCustomOnce(),
             nostrFollows = db.nostrDao().getFollowsOnce(),
             nostrRelays = db.nostrDao().getRelaysOnce(),
+            gearItems = db.gearDao().getAllGearOnce(),
+            gearComponents = db.gearDao().getAllComponentsOnce(),
+            questClaims = db.questDao().getAllClaimsOnce(),
         )
         return json.encodeToString(snapshot)
     }
@@ -198,6 +304,19 @@ class DaftRepository(
         snapshot.nostrRelays.forEach {
             if (it.url.startsWith("wss://")) db.nostrDao().upsertRelay(it)
         }
+        if (snapshot.gearItems.isNotEmpty() && db.gearDao().getAllGearOnce().isEmpty()) {
+            val idMap = mutableMapOf<Long, Long>()
+            snapshot.gearItems.forEach { g ->
+                val newId = db.gearDao().insertGear(g.copy(id = 0))
+                idMap[g.id] = newId
+                restoredCount++
+            }
+            snapshot.gearComponents.forEach { c ->
+                val mapped = idMap[c.gearId] ?: return@forEach
+                db.gearDao().insertComponent(c.copy(id = 0, gearId = mapped))
+            }
+        }
+        snapshot.questClaims.forEach { db.questDao().upsertClaim(it) }
         return restoredCount
     }
 

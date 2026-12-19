@@ -27,17 +27,28 @@ class KeystoreVault(context: Context) {
         private const val GCM_IV_LEN = 12
         private const val GCM_TAG_BITS = 128
 
+        const val KEY_STRAVA_CLIENT_ID = "strava_client_id"
+        const val KEY_STRAVA_CLIENT_SECRET = "strava_client_secret"
         const val KEY_STRAVA_ACCESS = "strava_access_token"
         const val KEY_STRAVA_REFRESH = "strava_refresh_token"
         const val KEY_STRAVA_EXPIRES_AT = "strava_expires_at"
         const val KEY_STRAVA_ATHLETE = "strava_athlete_name"
 
+        const val KEY_INTERVALS_CLIENT_ID = "intervals_client_id"
+        const val KEY_INTERVALS_CLIENT_SECRET = "intervals_client_secret"
         const val KEY_INTERVALS_ACCESS = "intervals_access_token"
         const val KEY_INTERVALS_ATHLETE_ID = "intervals_athlete_id"
         const val KEY_INTERVALS_ATHLETE_NAME = "intervals_athlete_name"
 
         const val KEY_NOSTR_PRIVKEY_HEX = "nostr_privkey_hex"
         const val KEY_NOSTR_PUBKEY_HEX = "nostr_pubkey_hex"
+
+        const val KEY_GARMIN_CLIENT_ID = "garmin_client_id"
+        const val KEY_GARMIN_CLIENT_SECRET = "garmin_client_secret"
+        const val KEY_GARMIN_ACCESS = "garmin_access_token"
+        const val KEY_GARMIN_REFRESH = "garmin_refresh_token"
+        const val KEY_GARMIN_EXPIRES_AT = "garmin_expires_at"
+        const val KEY_GARMIN_USER_NAME = "garmin_user_name"
 
         private val secureRandom = SecureRandom()
 

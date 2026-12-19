@@ -2,7 +2,6 @@ package fit.daft.app.sync
 
 import android.net.Uri
 import android.util.Base64
-import fit.daft.app.BuildConfig
 import fit.daft.app.data.DaftRepository
 import fit.daft.app.data.RideRecordEntity
 import fit.daft.app.domain.HealthDayRecord
@@ -40,9 +39,11 @@ import kotlin.math.roundToInt
 
 data class ConnectorStatusState(
     val stravaConfigured: Boolean = false,
+    val stravaClientId: String = "",
     val stravaConnected: Boolean = false,
     val stravaAthleteName: String? = null,
     val intervalsConfigured: Boolean = false,
+    val intervalsClientId: String = "",
     val intervalsConnected: Boolean = false,
     val intervalsAthleteName: String? = null,
     val isSyncing: Boolean = false,
@@ -77,22 +78,58 @@ class ConnectorsManager(
     private val _status = MutableStateFlow(loadInitialStatus())
     val status: StateFlow<ConnectorStatusState> = _status.asStateFlow()
 
-    private fun isConfiguredSecret(value: String): Boolean {
-        val trimmed = value.trim()
-        return trimmed.isNotEmpty() && !trimmed.endsWith("_DEFAULT_VALUE")
-    }
+    private fun stravaClientId(): String = vault.getString(KeystoreVault.KEY_STRAVA_CLIENT_ID).orEmpty().trim()
+    private fun stravaClientSecret(): String = vault.getString(KeystoreVault.KEY_STRAVA_CLIENT_SECRET).orEmpty().trim()
+    private fun intervalsClientId(): String = vault.getString(KeystoreVault.KEY_INTERVALS_CLIENT_ID).orEmpty().trim()
+    private fun intervalsClientSecret(): String = vault.getString(KeystoreVault.KEY_INTERVALS_CLIENT_SECRET).orEmpty().trim()
 
     private fun loadInitialStatus(): ConnectorStatusState {
+        val sId = stravaClientId()
+        val sSecret = stravaClientSecret()
+        val iId = intervalsClientId()
+        val iSecret = intervalsClientSecret()
         val stravaToken = vault.getString(KeystoreVault.KEY_STRAVA_ACCESS)
         val intervalsToken = vault.getString(KeystoreVault.KEY_INTERVALS_ACCESS)
         return ConnectorStatusState(
-            stravaConfigured = isConfiguredSecret(BuildConfig.STRAVA_CLIENT_ID) && isConfiguredSecret(BuildConfig.STRAVA_CLIENT_SECRET),
+            stravaConfigured = sId.isNotEmpty() && sSecret.isNotEmpty(),
+            stravaClientId = sId,
             stravaConnected = !stravaToken.isNullOrBlank(),
             stravaAthleteName = vault.getString(KeystoreVault.KEY_STRAVA_ATHLETE),
-            intervalsConfigured = isConfiguredSecret(BuildConfig.INTERVALS_CLIENT_ID) && isConfiguredSecret(BuildConfig.INTERVALS_CLIENT_SECRET),
+            intervalsConfigured = iId.isNotEmpty() && iSecret.isNotEmpty(),
+            intervalsClientId = iId,
             intervalsConnected = !intervalsToken.isNullOrBlank(),
             intervalsAthleteName = vault.getString(KeystoreVault.KEY_INTERVALS_ATHLETE_NAME),
         )
+    }
+
+    fun saveStravaCredentials(clientId: String, clientSecret: String): Boolean {
+        val cleanId = clientId.trim()
+        val cleanSecret = clientSecret.trim()
+        if (cleanId.isEmpty() || cleanSecret.isEmpty()) return false
+        vault.putString(KeystoreVault.KEY_STRAVA_CLIENT_ID, cleanId)
+        vault.putString(KeystoreVault.KEY_STRAVA_CLIENT_SECRET, cleanSecret)
+        _status.update {
+            it.copy(
+                stravaConfigured = true,
+                stravaClientId = cleanId,
+            )
+        }
+        return true
+    }
+
+    fun saveIntervalsCredentials(clientId: String, clientSecret: String): Boolean {
+        val cleanId = clientId.trim()
+        val cleanSecret = clientSecret.trim()
+        if (cleanId.isEmpty() || cleanSecret.isEmpty()) return false
+        vault.putString(KeystoreVault.KEY_INTERVALS_CLIENT_ID, cleanId)
+        vault.putString(KeystoreVault.KEY_INTERVALS_CLIENT_SECRET, cleanSecret)
+        _status.update {
+            it.copy(
+                intervalsConfigured = true,
+                intervalsClientId = cleanId,
+            )
+        }
+        return true
     }
 
     private fun newCsrfState(providerPrefix: String): String {
@@ -101,10 +138,10 @@ class ConnectorsManager(
     }
 
     fun buildStravaAuthUri(): Result<Uri> {
-        val clientId = BuildConfig.STRAVA_CLIENT_ID.trim()
-        if (!isConfiguredSecret(clientId) || !isConfiguredSecret(BuildConfig.STRAVA_CLIENT_SECRET)) {
+        val clientId = stravaClientId()
+        if (clientId.isEmpty() || stravaClientSecret().isEmpty()) {
             return Result.failure(
-                IllegalStateException("Add STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET in AI Studio Secrets to connect Strava."),
+                IllegalStateException("Enter your Strava Client ID and Client Secret in Settings first."),
             )
         }
         val state = newCsrfState("strava")
@@ -120,10 +157,10 @@ class ConnectorsManager(
     }
 
     fun buildIntervalsAuthUri(): Result<Uri> {
-        val clientId = BuildConfig.INTERVALS_CLIENT_ID.trim()
-        if (!isConfiguredSecret(clientId) || !isConfiguredSecret(BuildConfig.INTERVALS_CLIENT_SECRET)) {
+        val clientId = intervalsClientId()
+        if (clientId.isEmpty() || intervalsClientSecret().isEmpty()) {
             return Result.failure(
-                IllegalStateException("Add INTERVALS_CLIENT_ID and INTERVALS_CLIENT_SECRET in AI Studio Secrets to connect Intervals.icu."),
+                IllegalStateException("Enter your Intervals.icu Client ID and Client Secret in Settings first."),
             )
         }
         val state = newCsrfState("intervals")
@@ -165,9 +202,12 @@ class ConnectorsManager(
     }
 
     private fun exchangeStravaCode(code: String): Result<String> = runCatching {
+        val clientId = stravaClientId()
+        val clientSecret = stravaClientSecret()
+        require(clientId.isNotEmpty() && clientSecret.isNotEmpty()) { "Strava credentials not configured" }
         val form = FormBody.Builder()
-            .add("client_id", BuildConfig.STRAVA_CLIENT_ID.trim())
-            .add("client_secret", BuildConfig.STRAVA_CLIENT_SECRET.trim())
+            .add("client_id", clientId)
+            .add("client_secret", clientSecret)
             .add("code", code)
             .add("grant_type", "authorization_code")
             .build()
@@ -201,9 +241,12 @@ class ConnectorsManager(
     }
 
     private fun exchangeIntervalsCode(code: String): Result<String> = runCatching {
+        val clientId = intervalsClientId()
+        val clientSecret = intervalsClientSecret()
+        require(clientId.isNotEmpty() && clientSecret.isNotEmpty()) { "Intervals.icu credentials not configured" }
         val form = FormBody.Builder()
-            .add("client_id", BuildConfig.INTERVALS_CLIENT_ID.trim())
-            .add("client_secret", BuildConfig.INTERVALS_CLIENT_SECRET.trim())
+            .add("client_id", clientId)
+            .add("client_secret", clientSecret)
             .add("code", code)
             .add("redirect_uri", REDIRECT_URI)
             .build()
@@ -240,10 +283,12 @@ class ConnectorsManager(
         if (expiresAt > nowSec + 120L) return token
 
         val refresh = vault.getString(KeystoreVault.KEY_STRAVA_REFRESH) ?: return token
-        if (!isConfiguredSecret(BuildConfig.STRAVA_CLIENT_ID) || !isConfiguredSecret(BuildConfig.STRAVA_CLIENT_SECRET)) return token
+        val clientId = stravaClientId()
+        val clientSecret = stravaClientSecret()
+        if (clientId.isEmpty() || clientSecret.isEmpty()) return token
         val form = FormBody.Builder()
-            .add("client_id", BuildConfig.STRAVA_CLIENT_ID.trim())
-            .add("client_secret", BuildConfig.STRAVA_CLIENT_SECRET.trim())
+            .add("client_id", clientId)
+            .add("client_secret", clientSecret)
             .add("grant_type", "refresh_token")
             .add("refresh_token", refresh)
             .build()

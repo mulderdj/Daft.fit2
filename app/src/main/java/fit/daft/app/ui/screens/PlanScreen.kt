@@ -97,6 +97,7 @@ fun PlanScreen(
 ) {
     val colors = LocalDaftColors.current
     var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Library, 1 = Calendar
+    var selectedSportFilter by rememberSaveable { mutableStateOf("All") } // "All", "Cycling", "Running"
     var selectedCategory by rememberSaveable { mutableStateOf("All") }
     var selectedDayIso by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
     var workoutToSchedule by remember { mutableStateOf<StructuredWorkout?>(null) }
@@ -118,9 +119,16 @@ fun PlanScreen(
     val allWorkouts = remember(overview.customWorkouts) {
         overview.customWorkouts + WorkoutLibrary.builtInWorkouts
     }
-    val filteredWorkouts = remember(allWorkouts, selectedCategory) {
-        if (selectedCategory == "All") allWorkouts
-        else allWorkouts.filter { it.category.equals(selectedCategory, ignoreCase = true) }
+    val filteredWorkouts = remember(allWorkouts, selectedSportFilter, selectedCategory) {
+        allWorkouts.filter { w ->
+            val sportMatch = when (selectedSportFilter) {
+                "Cycling" -> !w.sport.isRunning
+                "Running" -> w.sport.isRunning
+                else -> true
+            }
+            val catMatch = selectedCategory == "All" || w.category.equals(selectedCategory, ignoreCase = true)
+            sportMatch && catMatch
+        }
     }
 
     val today = remember { LocalDate.now() }
@@ -386,6 +394,60 @@ fun PlanScreen(
                 }
             }
         } else {
+            // Sport filter row (All / Cycling / Running)
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("All", "Cycling", "Running").forEach { sp ->
+                        val sel = sp == selectedSportFilter
+                        Surface(
+                            onClick = { selectedSportFilter = sp },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("plan_sport_filter_$sp"),
+                            shape = RoundedCornerShape(4.dp),
+                            color = if (sel) colors.accent else colors.surface,
+                            border = BorderStroke(1.dp, if (sel) colors.accent else colors.line),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = sp.uppercase(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (sel) colors.onAccent else colors.ink,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Sport filter row (All / Cycling / Running)
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("All", "Cycling", "Running").forEach { sp ->
+                        val sel = sp == selectedSportFilter
+                        Surface(
+                            onClick = { selectedSportFilter = sp },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("plan_sport_filter_$sp"),
+                            shape = RoundedCornerShape(4.dp),
+                            color = if (sel) colors.accent else colors.surface,
+                            border = BorderStroke(1.dp, if (sel) colors.accent else colors.line),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = sp.uppercase(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (sel) colors.onAccent else colors.ink,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Category filter chips
             item {
                 Row(
@@ -507,6 +569,8 @@ private fun WorkoutLibraryCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = buildString {
+                        append(workout.sport.shortLabel)
+                        append(" · ")
                         append(workout.category.uppercase())
                         if (workout.isTestProtocol) append(" · PROTOCOL")
                         if (workout.isCustom) append(" · CUSTOM")
@@ -591,7 +655,7 @@ private fun WorkoutLibraryCard(
             ) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null)
                 Spacer(Modifier.width(4.dp))
-                Text("LOAD TO RIDE", style = MaterialTheme.typography.labelLarge)
+                Text(if (workout.sport.isRunning) "LOAD TO RUN" else "LOAD TO RIDE", style = MaterialTheme.typography.labelLarge)
             }
             OutlinedButton(
                 onClick = onSchedule,

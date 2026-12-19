@@ -1,5 +1,6 @@
 package fit.daft.app.sensors
 
+import fit.daft.app.domain.RunningMetricsEngine
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.pow
@@ -7,20 +8,22 @@ import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /**
- * Physics-based simulated rider ported from DAFT.fit src/dev/simulator.js.
- * Follows ERG targets, resistance %, and slope % with realistic HR lag,
- * cardiac drift, cadence drop on climbs, and aerodynamic road speed bisection.
+ * Physics-based simulated athlete ported from DAFT.fit src/dev/simulator.js,
+ * extended with an Outdoor/Treadmill running model (pace, incline, running cadence,
+ * stride length, running power, and realistic heart rate lag).
  */
 class RideSimulator {
     private var pSmooth = 0.0
     private var hrSmooth = 60.0
     private var cadSmooth = 0.0
+    private var speedSmoothMps = 0.0
     private var drift = 0.0
 
     fun reset(restingHr: Int = 60) {
         pSmooth = 0.0
         hrSmooth = restingHr.toDouble()
         cadSmooth = 0.0
+        speedSmoothMps = 0.0
         drift = 0.0
     }
 
@@ -67,6 +70,50 @@ class RideSimulator {
             heartRateBpm = hr,
             cadenceRpm = cad,
             speedMps = speed,
+            lastPacketMs = System.currentTimeMillis(),
+        )
+    }
+
+    fun stepRun(
+        targetSpeedKmh: Double,
+        inclinePct: Double,
+        thresholdPaceSecPerKm: Int,
+        weightKg: Double,
+        restingHr: Int,
+        maxHr: Int,
+        dtSec: Double = 1.0,
+    ): BleTelemetry {
+        val goalMps = (targetSpeedKmh.coerceIn(4.0, 22.0)) / 3.6
+        speedSmoothMps = approach(speedSmoothMps, goalMps, dtSec, 2.2)
+
+        val gapSec = RunningMetricsEngine.gradeAdjustedPaceSecPerKm(speedSmoothMps, inclinePct)
+        val safeThresh = thresholdPaceSecPerKm.coerceIn(180, 540).toDouble()
+        val load = if (gapSec > 0) (safeThresh / gapSec).coerceIn(0.45, 1.30) else 0.65
+
+        if (load > 0.6) drift += dtSec * 0.0035
+        val hrGoal = restingHr + (maxHr - restingHr) * ((load - 0.35) / 0.80).coerceIn(0.0, 1.0) + drift
+        hrSmooth = approach(hrSmooth, hrGoal.coerceAtMost(maxHr.toDouble()), dtSec, 24.0)
+
+        val spmGoal = (166.0 + (load - 0.70) * 32.0 + inclinePct * 0.6).coerceIn(156.0, 198.0)
+        cadSmooth = approach(cadSmooth, spmGoal, dtSec, 3.5)
+
+        fun noise(scale: Double) = (Random.nextDouble() - 0.5) * 2.0 * scale
+
+        val speedNoisy = (speedSmoothMps * (1.0 + noise(0.015))).coerceAtLeast(0.8)
+        val spm = (cadSmooth + noise(1.5)).roundToInt().coerceIn(140, 210)
+        val strideM = RunningMetricsEngine.strideLengthMeters(speedNoisy, spm)
+        val hr = (hrSmooth + noise(1.0)).roundToInt().coerceIn(restingHr, maxHr)
+        val estWatts = RunningMetricsEngine.estimateRunPowerWatts(weightKg, speedNoisy, inclinePct)
+
+        return BleTelemetry(
+            powerWatts = estWatts,
+            heartRateBpm = hr,
+            cadenceRpm = spm,
+            speedMps = speedNoisy,
+            inclinePct = inclinePct,
+            runCadenceSpm = spm,
+            strideLengthM = strideM,
+            lastPacketMs = System.currentTimeMillis(),
         )
     }
 

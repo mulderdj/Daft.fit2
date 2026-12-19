@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fit.daft.app.R
@@ -58,20 +59,25 @@ import fit.daft.app.data.NostrRelayEntity
 import fit.daft.app.nostr.NostrIdentityState
 import fit.daft.app.phonelink.PhoneLinkState
 import fit.daft.app.sync.ConnectorStatusState
+import fit.daft.app.sync.ConnectorsManager
 import fit.daft.app.ui.components.DaftCard
 import fit.daft.app.ui.theme.LocalDaftColors
 
 @Composable
 fun ConnectedServicesCard(
     connectors: ConnectorStatusState,
+    onSaveStravaCredentials: (clientId: String, clientSecret: String) -> Unit,
     onConnectStrava: () -> Unit,
     onSyncStrava: () -> Unit,
     onDisconnectStrava: () -> Unit,
+    onSaveIntervalsCredentials: (clientId: String, clientSecret: String) -> Unit,
     onConnectIntervals: () -> Unit,
     onSyncIntervals: () -> Unit,
     onDisconnectIntervals: () -> Unit,
 ) {
     val colors = LocalDaftColors.current
+    var editingProvider by remember { mutableStateOf<String?>(null) } // "strava" or "intervals"
+
     DaftCard(accentBarColor = if (connectors.stravaConnected || connectors.intervalsConnected) colors.good else colors.accent) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Default.CloudSync, contentDescription = null, tint = colors.accent)
@@ -100,15 +106,15 @@ fun ConnectedServicesCard(
                 Text(
                     text = when {
                         connectors.stravaConnected -> "Connected: ${connectors.stravaAthleteName ?: "Athlete"}"
-                        connectors.stravaConfigured -> "Ready for browser OAuth sign-in"
-                        else -> "Set STRAVA_CLIENT_ID & SECRET in Secrets"
+                        connectors.stravaConfigured -> "Client ID ${connectors.stravaClientId} · Ready to sign in"
+                        else -> "Enter your Strava OAuth Client ID & Secret"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (connectors.stravaConnected) colors.good else colors.muted,
                 )
             }
             if (connectors.stravaConnected) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(
                         onClick = onSyncStrava,
                         enabled = !connectors.isSyncing,
@@ -127,13 +133,23 @@ fun ConnectedServicesCard(
                     }
                 }
             } else {
-                Button(
-                    onClick = onConnectStrava,
-                    modifier = Modifier.height(48.dp).testTag("connect_strava_button"),
-                    shape = RoundedCornerShape(4.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-                ) {
-                    Text("CONNECT", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { editingProvider = "strava" },
+                        modifier = Modifier.testTag("config_strava_keys_button"),
+                    ) {
+                        Icon(Icons.Default.Key, contentDescription = "Configure Strava OAuth credentials", tint = colors.muted)
+                    }
+                    Button(
+                        onClick = {
+                            if (connectors.stravaConfigured) onConnectStrava() else editingProvider = "strava"
+                        },
+                        modifier = Modifier.height(48.dp).testTag("connect_strava_button"),
+                        shape = RoundedCornerShape(4.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                    ) {
+                        Text(if (connectors.stravaConfigured) "CONNECT" else "SET UP", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
         }
@@ -153,15 +169,15 @@ fun ConnectedServicesCard(
                 Text(
                     text = when {
                         connectors.intervalsConnected -> "Connected: ${connectors.intervalsAthleteName ?: "Athlete"}"
-                        connectors.intervalsConfigured -> "Syncs planned workouts, rides & HRV"
-                        else -> "Set INTERVALS_CLIENT_ID & SECRET in Secrets"
+                        connectors.intervalsConfigured -> "Client ID ${connectors.intervalsClientId} · Ready to sign in"
+                        else -> "Enter your Intervals.icu OAuth Client ID & Secret"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (connectors.intervalsConnected) colors.good else colors.muted,
                 )
             }
             if (connectors.intervalsConnected) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(
                         onClick = onSyncIntervals,
                         enabled = !connectors.isSyncing,
@@ -180,16 +196,83 @@ fun ConnectedServicesCard(
                     }
                 }
             } else {
-                Button(
-                    onClick = onConnectIntervals,
-                    modifier = Modifier.height(48.dp).testTag("connect_intervals_button"),
-                    shape = RoundedCornerShape(4.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-                ) {
-                    Text("CONNECT", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { editingProvider = "intervals" },
+                        modifier = Modifier.testTag("config_intervals_keys_button"),
+                    ) {
+                        Icon(Icons.Default.Key, contentDescription = "Configure Intervals.icu OAuth credentials", tint = colors.muted)
+                    }
+                    Button(
+                        onClick = {
+                            if (connectors.intervalsConfigured) onConnectIntervals() else editingProvider = "intervals"
+                        },
+                        modifier = Modifier.height(48.dp).testTag("connect_intervals_button"),
+                        shape = RoundedCornerShape(4.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                    ) {
+                        Text(if (connectors.intervalsConfigured) "CONNECT" else "SET UP", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
         }
+    }
+
+    editingProvider?.let { provider ->
+        val isStrava = provider == "strava"
+        val title = if (isStrava) "Strava OAuth Credentials" else "Intervals.icu OAuth Credentials"
+        var clientId by remember(provider) {
+            mutableStateOf(if (isStrava) connectors.stravaClientId else connectors.intervalsClientId)
+        }
+        var clientSecret by remember(provider) { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { editingProvider = null },
+            title = { Text(title) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Stored only on your device inside Android Keystore. Set Redirect URI in your OAuth app to: ${ConnectorsManager.REDIRECT_URI}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.muted,
+                    )
+                    OutlinedTextField(
+                        value = clientId,
+                        onValueChange = { clientId = it },
+                        label = { Text("Client ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("${provider}_client_id_input"),
+                    )
+                    OutlinedTextField(
+                        value = clientSecret,
+                        onValueChange = { clientSecret = it },
+                        label = { Text("Client Secret") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("${provider}_client_secret_input"),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (isStrava) {
+                            onSaveStravaCredentials(clientId, clientSecret)
+                        } else {
+                            onSaveIntervalsCredentials(clientId, clientSecret)
+                        }
+                        editingProvider = null
+                    },
+                    enabled = clientId.isNotBlank() && clientSecret.isNotBlank(),
+                    modifier = Modifier.testTag("save_oauth_credentials_button"),
+                ) {
+                    Text("Save to Keystore")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingProvider = null }) { Text("Cancel") }
+            },
+        )
     }
 }
 

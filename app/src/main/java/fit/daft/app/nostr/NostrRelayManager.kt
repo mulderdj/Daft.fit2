@@ -211,6 +211,27 @@ class NostrRelayManager(private val vault: KeystoreVault) {
         }
     }
 
+    suspend fun publishCustomEvent(
+        kind: Int,
+        tags: List<List<String>>,
+        content: String,
+        relays: List<NostrRelayEntity>,
+    ): Result<Pair<String, Int>> = withContext(Dispatchers.IO) {
+        val writeRelays = relays.filter { it.writeEnabled && it.url.startsWith("wss://") }
+        if (writeRelays.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Add at least one wss:// relay in Settings."))
+        }
+        runCatching {
+            val (eventId, frame) = signEventJson(kind = kind, tags = tags, content = content)
+            var accepted = 0
+            for (relay in writeRelays) {
+                if (sendEventToRelay(relay.url, frame)) accepted++
+            }
+            if (accepted == 0) error("No configured Nostr relay acknowledged the event.")
+            eventId to accepted
+        }
+    }
+
     suspend fun fetchFollowingFeed(
         follows: List<NostrFollowEntity>,
         relays: List<NostrRelayEntity>,

@@ -9,6 +9,8 @@ import fit.daft.app.audio.TtsCueEngine
 import fit.daft.app.data.DaftDatabase
 import fit.daft.app.data.DaftPalette
 import fit.daft.app.data.DaftRepository
+import fit.daft.app.data.GearComponentEntity
+import fit.daft.app.data.GearItemEntity
 import fit.daft.app.data.NostrFeedEventEntity
 import fit.daft.app.data.NostrFollowEntity
 import fit.daft.app.data.NostrRelayEntity
@@ -22,24 +24,35 @@ import fit.daft.app.data.downsampleInts
 import fit.daft.app.data.encodeBestWatts
 import fit.daft.app.data.encodeGpsTrack
 import fit.daft.app.domain.ActiveStepInfo
+import fit.daft.app.domain.BeaconPrivacyMode
 import fit.daft.app.domain.CpFitResult
 import fit.daft.app.domain.DailyLoadInput
 import fit.daft.app.domain.HealthDayRecord
+import fit.daft.app.domain.MetricTileId
 import fit.daft.app.domain.PmcPoint
 import fit.daft.app.domain.PowerCurvePoint
 import fit.daft.app.domain.PowerProfileReport
+import fit.daft.app.domain.QuestEngine
+import fit.daft.app.domain.QuestSummary
 import fit.daft.app.domain.RampStatus
 import fit.daft.app.domain.ReadinessReport
 import fit.daft.app.domain.ReadinessState
 import fit.daft.app.domain.RiderModelEngine
+import fit.daft.app.domain.RunningMetricsEngine
 import fit.daft.app.domain.SessionStats
 import fit.daft.app.domain.SessionSummary
+import fit.daft.app.domain.SportType
 import fit.daft.app.domain.StructuredWorkout
 import fit.daft.app.domain.TelemetrySample
+import fit.daft.app.domain.TileGridDensity
 import fit.daft.app.domain.TrainingLoadEngine
 import fit.daft.app.domain.WorkoutLibrary
 import fit.daft.app.domain.WorkoutStep
+import fit.daft.app.files.SafFolderBackupManager
+import fit.daft.app.files.ShareCardRenderer
 import fit.daft.app.files.WorkoutAndRideCodecs
+import fit.daft.app.nostr.LiveBeaconManager
+import fit.daft.app.nostr.LiveBeaconState
 import fit.daft.app.nostr.NostrCrypto
 import fit.daft.app.nostr.NostrIdentityState
 import fit.daft.app.nostr.NostrRelayManager
@@ -57,6 +70,10 @@ import fit.daft.app.sensors.TrainerMode
 import fit.daft.app.service.RideForegroundService
 import fit.daft.app.sync.ConnectorStatusState
 import fit.daft.app.sync.ConnectorsManager
+import fit.daft.app.sync.GarminConnector
+import fit.daft.app.sync.GarminConnectorState
+import fit.daft.app.sync.HealthConnectBridge
+import fit.daft.app.sync.HealthConnectState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -78,21 +95,30 @@ enum class WatchStatus { IDLE, RUNNING, PAUSED }
 
 data class LiveRideState(
     val status: WatchStatus = WatchStatus.IDLE,
+    val sportType: SportType = SportType.CYCLING,
     val simulatorEnabled: Boolean = false,
     val trainerMode: TrainerMode = TrainerMode.ERG,
     val modeLocked: Boolean = false,
     val powerTarget: Int = 180,
     val resistanceTarget: Int = 35,
     val slopeTarget: Double = 1.0,
+    val treadmillTargetSpeedKmh: Double = 10.5,
+    val inclinePct: Double = 1.0,
     val power1s: Int = 0,
     val power3s: Int = 0,
     val heartRate: Int = 0,
     val cadence: Int = 0,
+    val runCadenceSpm: Int = 0,
+    val strideLengthM: Double = 0.0,
+    val currentPaceSecPerKm: Int = 0,
+    val gapSecPerKm: Int = 0,
     val speedKmh: Double = 0.0,
     val distanceKm: Double = 0.0,
     val elevationGainM: Int = 0,
     val elapsedSec: Int = 0,
     val lapCount: Int = 1,
+    val selectedGearId: Long? = null,
+    val signalStale: Boolean = false,
     val activeWorkout: StructuredWorkout? = null,
     val activePlanId: Long? = null,
     val activeStep: ActiveStepInfo? = null,
@@ -140,6 +166,15 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
     private val nostrManager = NostrRelayManager(vault)
     val nostrIdentity: StateFlow<NostrIdentityState> = nostrManager.identity
 
+    private val healthConnect = HealthConnectBridge(appContext)
+    val healthConnectState: StateFlow<HealthConnectState> = healthConnect.state
+
+    private val garminConnector = GarminConnector(vault)
+    val garminState: StateFlow<GarminConnectorState> = garminConnector.state
+
+    private val liveBeacon = LiveBeaconManager(nostrManager)
+    val liveBeaconState: StateFlow<LiveBeaconState> = liveBeacon.state
+
     val nostrFollows: StateFlow<List<NostrFollowEntity>> = repository.nostrFollows.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
@@ -154,6 +189,26 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         emptyList(),
+    )
+    val gearItems: StateFlow<List<GearItemEntity>> = repository.gearItems.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList(),
+    )
+    val gearComponents: StateFlow<List<GearComponentEntity>> = repository.gearComponents.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList(),
+    )
+    val questSummary: StateFlow<QuestSummary> = combine(
+        repository.rides,
+        repository.questClaims,
+    ) { rides, claims ->
+        QuestEngine.evaluate(rides, claims)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        QuestSummary(0, 0, emptyList(), 0),
     )
 
     private val simulator = RideSimulator()
@@ -227,15 +282,38 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
 
     private var tickerJob: Job? = null
     private var distanceMeters = 0.0
+    private var treadmillElevGainM = 0.0
+    private var inclineAccum = 0.0
+    private var inclineSamples = 0
+    private var gapSecAccum = 0.0
+    private var gapSamples = 0
     private val last3sPower = ArrayDeque<Int>(4)
     private var lastSpokenStepIndex = -1
 
     init {
         startTelemetryLoop()
-        viewModelScope.launch { repository.ensureDefaultRelays() }
+        viewModelScope.launch {
+            repository.ensureDefaultRelays()
+            repository.ensureDefaultGear()
+            healthConnect.refreshStatus()
+        }
+        viewModelScope.launch {
+            gearItems.collect { list ->
+                val cur = _liveRide.value
+                val targetCat = if (cur.sportType.isRunning) "RUNNING" else "CYCLING"
+                if (cur.selectedGearId == null || list.none { it.id == cur.selectedGearId }) {
+                    val def = list.firstOrNull { !it.retired && it.sportCategory == targetCat && it.isDefault }
+                        ?: list.firstOrNull { !it.retired && it.sportCategory == targetCat }
+                    if (def != null) _liveRide.update { it.copy(selectedGearId = def.id) }
+                }
+            }
+        }
         viewModelScope.launch {
             overview.collect { ov ->
                 val cur = _liveRide.value
+                if (cur.status == WatchStatus.IDLE && cur.sportType != ov.profile.activeSport) {
+                    _liveRide.update { it.copy(sportType = ov.profile.activeSport) }
+                }
                 if (cur.status == WatchStatus.IDLE && cur.activeWorkout == null) {
                     val todayIso = LocalDate.now().toString()
                     val todayPlan = ov.plannedWorkouts.firstOrNull { it.dayIso == todayIso && it.completedRideId == null }
@@ -269,10 +347,12 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun tickOneSecond() {
+        bleManager.checkStale()
         val ride = _liveRide.value
         val profile = overview.value.profile
         val ble = bleState.value
         val gps = gpsState.value
+        val isRun = ride.sportType.isRunning
 
         val workout = ride.activeWorkout
         val nextElapsed = if (ride.status == WatchStatus.RUNNING) ride.elapsedSec + 1 else ride.elapsedSec
@@ -281,16 +361,28 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
         var activeMode = ride.trainerMode
         var activeTarget = ride.powerTarget
         var activeSlope = ride.slopeTarget
+        var activeTreadSpeed = ride.treadmillTargetSpeedKmh
+
         if (ride.status == WatchStatus.RUNNING && stepInfo != null && !ride.modeLocked) {
-            if (stepInfo.step.isAllOutSim) {
-                activeMode = TrainerMode.SLOPE
-                activeSlope = 1.0
+            if (isRun) {
+                activeTreadSpeed = RunningMetricsEngine.targetSpeedKmhForStep(
+                    stepInfo.targetFtpFraction,
+                    profile.thresholdPaceSecPerKm,
+                )
+                if (ble.treadmillConnected) {
+                    bleManager.setTreadmillTarget(activeTreadSpeed, ride.inclinePct)
+                }
             } else {
-                activeMode = TrainerMode.ERG
-                activeTarget = (stepInfo.targetFtpFraction * profile.ftp).roundToInt().coerceAtLeast(50)
-            }
-            if (ble.trainerConnected) {
-                bleManager.setTrainerTarget(activeMode, activeTarget, ride.resistanceTarget, activeSlope)
+                if (stepInfo.step.isAllOutSim) {
+                    activeMode = TrainerMode.SLOPE
+                    activeSlope = 1.0
+                } else {
+                    activeMode = TrainerMode.ERG
+                    activeTarget = (stepInfo.targetFtpFraction * profile.ftp).roundToInt().coerceAtLeast(50)
+                }
+                if (ble.trainerConnected) {
+                    bleManager.setTrainerTarget(activeMode, activeTarget, ride.resistanceTarget, activeSlope)
+                }
             }
         }
 
@@ -304,7 +396,13 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
                         append(stepInfo.step.cue)
                         append(". ")
                     }
-                    if (stepInfo.step.isAllOutSim) {
+                    if (isRun) {
+                        val targetPace = RunningMetricsEngine.targetPaceSecForStep(
+                            stepInfo.targetFtpFraction,
+                            profile.thresholdPaceSecPerKm,
+                        )
+                        append("Target pace ${RunningMetricsEngine.formatPace(targetPace)} per kilometer.")
+                    } else if (stepInfo.step.isAllOutSim) {
                         append("Free effort for $stepDurMin minutes.")
                     } else {
                         append("Target $activeTarget watts.")
@@ -316,8 +414,17 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        val anyBle = ble.trainerConnected || ble.auxConnected || ble.hrConnected
         val telemetry = when {
-            ble.trainerConnected || ble.hrConnected -> ble.telemetry
+            anyBle -> ble.telemetry
+            ride.simulatorEnabled && isRun -> simulator.stepRun(
+                targetSpeedKmh = activeTreadSpeed,
+                inclinePct = ride.inclinePct,
+                thresholdPaceSecPerKm = profile.thresholdPaceSecPerKm,
+                weightKg = profile.weightKg,
+                restingHr = profile.restingHr,
+                maxHr = profile.maxHr,
+            )
             ride.simulatorEnabled -> simulator.step(
                 mode = activeMode,
                 powerTarget = activeTarget,
@@ -333,19 +440,40 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
 
         val p1 = telemetry?.powerWatts ?: 0
         val hr = telemetry?.heartRateBpm ?: 0
-        val cad = telemetry?.cadenceRpm ?: 0
-        val spdMps = if (gps.enabled && gps.hasFix) gps.speedMps else (telemetry?.speedMps ?: 0.0)
+        val spdMps = if (gps.enabled && gps.hasFix && ride.sportType != SportType.TREADMILL_RUN) {
+            gps.speedMps
+        } else {
+            telemetry?.speedMps ?: 0.0
+        }
+        val activeIncline = if (ble.treadmillConnected && telemetry != null) telemetry.inclinePct else ride.inclinePct
+        val runCad = telemetry?.runCadenceSpm?.takeIf { it > 0 } ?: (if (isRun) telemetry?.cadenceRpm ?: 0 else 0)
+        val cad = if (isRun) runCad else (telemetry?.cadenceRpm ?: 0)
+        val strideM = telemetry?.strideLengthM?.takeIf { it > 0.0 }
+            ?: RunningMetricsEngine.strideLengthMeters(spdMps, runCad)
+        val paceSec = RunningMetricsEngine.speedMpsToPaceSecPerKm(spdMps)
+        val gapSec = RunningMetricsEngine.gradeAdjustedPaceSecPerKm(spdMps, activeIncline)
 
         last3sPower.addLast(p1)
         if (last3sPower.size > 3) last3sPower.removeFirst()
         val p3 = if (last3sPower.isNotEmpty()) last3sPower.average().roundToInt() else 0
 
         if (ride.status == WatchStatus.RUNNING) {
-            if (gps.enabled && gps.hasFix) {
+            if (gps.enabled && gps.hasFix && ride.sportType != SportType.TREADMILL_RUN) {
                 distanceMeters = gps.distanceMeters
                 gpsTracker.recordPoint(nextElapsed)
             } else {
                 distanceMeters += spdMps
+                if (ride.sportType == SportType.TREADMILL_RUN && activeIncline > 0.0 && spdMps > 0.3) {
+                    treadmillElevGainM += spdMps * (activeIncline / 100.0)
+                }
+            }
+            if (isRun) {
+                inclineAccum += activeIncline
+                inclineSamples++
+                if (gapSec > 0) {
+                    gapSecAccum += gapSec
+                    gapSamples++
+                }
             }
 
             stats.push(
@@ -354,27 +482,46 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
                     heartRate = hr,
                     cadence = cad,
                     speedMps = spdMps,
-                    targetWatts = if (activeMode == TrainerMode.ERG) activeTarget else 0,
+                    targetWatts = if (!isRun && activeMode == TrainerMode.ERG) activeTarget else 0,
                     intervalIndex = stepInfo?.stepIndex ?: (ride.lapCount - 1),
                 ),
             )
-            val summary = stats.summary(currentTargetWatts = if (activeMode == TrainerMode.ERG) activeTarget else 0)
+            val summary = stats.summary(currentTargetWatts = if (!isRun && activeMode == TrainerMode.ERG) activeTarget else 0)
             val windowSize = 300
             val pList = stats.recentPowerSeries.takeLast(windowSize)
             val hrList = stats.recentHrSeries.takeLast(windowSize)
             val tList = stats.recentTargetSeries.takeLast(windowSize)
             val wbList = stats.recentWBalSeries.takeLast(windowSize).map { ((it / stats.wPrimeJ) * 100.0).roundToInt().coerceIn(0, 100) }
+            val totalElevM = if (ride.sportType == SportType.TREADMILL_RUN) treadmillElevGainM.roundToInt() else gps.elevationGainM
 
             if (nextElapsed % 3 == 0) {
                 val mins = nextElapsed / 60
                 val secs = nextElapsed % 60
-                val body = "$p3 W · ${if (hr > 0) "$hr bpm · " else ""}%02d:%02d · %.1f km".format(mins, secs, distanceMeters / 1000.0)
+                val headline = if (isRun) "${RunningMetricsEngine.formatPace(paceSec)} /km" else "$p3 W"
+                val body = "$headline · ${if (hr > 0) "$hr bpm · " else ""}%02d:%02d · %.1f km".format(mins, secs, distanceMeters / 1000.0)
                 RideForegroundService.startOrUpdate(
                     context = appContext,
-                    title = ride.activeWorkout?.name ?: "DAFT.fit Live Ride",
+                    title = ride.activeWorkout?.name ?: "DAFT.fit ${ride.sportType.label}",
                     body = body,
-                    useGps = gps.enabled,
+                    useGps = gps.enabled && ride.sportType != SportType.TREADMILL_RUN,
                 )
+            }
+
+            if (liveBeaconState.value.active && nextElapsed % 20 == 0) {
+                val lastPt = gpsTracker.snapshotTrackPoints().lastOrNull()
+                viewModelScope.launch {
+                    liveBeacon.publishPulseIfDue(
+                        sport = ride.sportType,
+                        elapsedSec = nextElapsed,
+                        distanceKm = distanceMeters / 1000.0,
+                        powerWatts = p3,
+                        paceSecPerKm = paceSec,
+                        hrBpm = hr,
+                        lat = lastPt?.lat,
+                        lon = lastPt?.lon,
+                        relays = repository.getRelaysOnce(),
+                    )
+                }
             }
 
             _liveRide.update {
@@ -382,14 +529,21 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
                     trainerMode = activeMode,
                     powerTarget = activeTarget,
                     slopeTarget = activeSlope,
+                    treadmillTargetSpeedKmh = activeTreadSpeed,
+                    inclinePct = activeIncline,
                     power1s = p1,
                     power3s = p3,
                     heartRate = hr,
                     cadence = cad,
+                    runCadenceSpm = runCad,
+                    strideLengthM = strideM,
+                    currentPaceSecPerKm = paceSec,
+                    gapSecPerKm = gapSec,
                     speedKmh = spdMps * 3.6,
                     distanceKm = distanceMeters / 1000.0,
-                    elevationGainM = gps.elevationGainM,
+                    elevationGainM = totalElevM,
                     elapsedSec = nextElapsed,
+                    signalStale = ble.signalStale,
                     activeStep = stepInfo,
                     summary = summary,
                     powerChart = pList,
@@ -405,8 +559,14 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
                     power3s = p3,
                     heartRate = hr,
                     cadence = cad,
+                    runCadenceSpm = runCad,
+                    strideLengthM = strideM,
+                    currentPaceSecPerKm = paceSec,
+                    gapSecPerKm = gapSec,
+                    inclinePct = activeIncline,
                     speedKmh = spdMps * 3.6,
                     elevationGainM = gps.elevationGainM,
+                    signalStale = ble.signalStale,
                 )
             }
         }
@@ -454,17 +614,22 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
                 gpsTracker.start()
             }
             distanceMeters = 0.0
+            treadmillElevGainM = 0.0
+            inclineAccum = 0.0
+            inclineSamples = 0
+            gapSecAccum = 0.0
+            gapSamples = 0
             last3sPower.clear()
             lastSpokenStepIndex = -1
-            val autoSim = !bleState.value.trainerConnected && !cur.simulatorEnabled && !gpsState.value.enabled
+            val autoSim = !bleState.value.trainerConnected && !bleState.value.auxConnected && !cur.simulatorEnabled && !gpsState.value.enabled
             if (autoSim) simulator.reset(profile.restingHr)
             RideForegroundService.startOrUpdate(
                 context = appContext,
-                title = cur.activeWorkout?.name ?: "DAFT.fit Live Ride",
+                title = cur.activeWorkout?.name ?: "DAFT.fit ${cur.sportType.label}",
                 body = "Recording live telemetry…",
-                useGps = gpsState.value.enabled,
+                useGps = gpsState.value.enabled && cur.sportType != SportType.TREADMILL_RUN,
             )
-            ttsEngine.speak("Ride started", enabled = profile.ttsEnabled)
+            ttsEngine.speak("${cur.sportType.label} started", enabled = profile.ttsEnabled)
             _liveRide.update {
                 it.copy(
                     status = WatchStatus.RUNNING,
@@ -478,18 +643,18 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
                     targetChart = emptyList(),
                     wBalChart = emptyList(),
                     lastSavedRideId = null,
-                    toastMessage = if (autoSim) "Started in Simulated Rider mode (no BLE trainer connected)" else null,
+                    toastMessage = if (autoSim) "Started in Simulator mode (no BLE sensor connected)" else null,
                 )
             }
         } else if (cur.status == WatchStatus.PAUSED) {
-            ttsEngine.speak("Ride resumed", enabled = profile.ttsEnabled)
+            ttsEngine.speak("Session resumed", enabled = profile.ttsEnabled)
             _liveRide.update { it.copy(status = WatchStatus.RUNNING) }
         }
     }
 
     fun pauseRide() {
         if (_liveRide.value.status == WatchStatus.RUNNING) {
-            ttsEngine.speak("Ride paused", enabled = overview.value.profile.ttsEnabled)
+            ttsEngine.speak("Session paused", enabled = overview.value.profile.ttsEnabled)
             _liveRide.update { it.copy(status = WatchStatus.PAUSED) }
         }
     }
@@ -510,12 +675,35 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
             discardRide()
             return
         }
+        val profile = overview.value.profile
+        val isRun = cur.sportType.isRunning
         val trackSnapshot = gpsTracker.snapshotTrackPoints()
-        val elevGain = gpsState.value.elevationGainM
+        val elevGain = if (cur.sportType == SportType.TREADMILL_RUN) treadmillElevGainM.roundToInt() else gpsState.value.elevationGainM
+        val avgSpeedMps = if (sum.seconds > 0) (cur.distanceKm * 1000.0) / sum.seconds else 0.0
+        val avgPace = if (isRun) RunningMetricsEngine.speedMpsToPaceSecPerKm(avgSpeedMps) else 0
+        val avgGap = if (isRun && gapSamples > 0) (gapSecAccum / gapSamples).roundToInt() else avgPace
+        val avgIncline = if (isRun && inclineSamples > 0) ((inclineAccum / inclineSamples) * 10.0).roundToInt() / 10.0 else 0.0
+        val finalTss = if (isRun) {
+            RunningMetricsEngine.computeRunTss(
+                durationSec = sum.seconds,
+                gapSecPerKm = avgGap,
+                thresholdPaceSecPerKm = profile.thresholdPaceSecPerKm,
+                avgHr = sum.avgHr.roundToInt(),
+                restingHr = profile.restingHr,
+                maxHr = profile.maxHr,
+            )
+        } else sum.tss
+        val beaconId = liveBeaconState.value.lastEventId
+
         RideForegroundService.stop(appContext)
         viewModelScope.launch {
             val todayIso = LocalDate.now().toString()
-            val rideName = cur.activeWorkout?.name ?: if (trackSnapshot.isNotEmpty()) "Outdoor Ride" else "Free Ride"
+            val defaultName = when (cur.sportType) {
+                SportType.CYCLING -> if (trackSnapshot.isNotEmpty()) "Outdoor Ride" else "Free Ride"
+                SportType.OUTDOOR_RUN -> "Outdoor Run"
+                SportType.TREADMILL_RUN -> "Treadmill Run"
+            }
+            val rideName = cur.activeWorkout?.name ?: defaultName
             val entity = RideRecordEntity(
                 name = rideName,
                 dayIso = todayIso,
@@ -526,13 +714,13 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
                 maxPower = sum.maxPower,
                 normalizedPower = sum.normalizedPower.roundToInt(),
                 intensityFactor = (sum.intensityFactor * 100.0).roundToInt() / 100.0,
-                tss = (sum.tss * 10.0).roundToInt() / 10.0,
+                tss = (finalTss * 10.0).roundToInt() / 10.0,
                 workKj = (sum.workKj * 10.0).roundToInt() / 10.0,
                 avgHr = sum.avgHr.roundToInt(),
                 maxHr = sum.maxHr,
                 avgCadence = sum.avgCadence.roundToInt(),
                 xPower = sum.xPower.roundToInt(),
-                bikeScore = (sum.bikeScore * 10.0).roundToInt() / 10.0,
+                bikeScore = (finalTss * 10.0).roundToInt() / 10.0,
                 matchesBurned = sum.matchesBurned,
                 minWBalPct = ((sum.wBalMinJ / sum.wPrimeJ) * 100.0).roundToInt().coerceIn(0, 100),
                 workoutId = cur.activeWorkout?.id,
@@ -545,16 +733,68 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
                 ),
                 gpsTrackJson = encodeGpsTrack(trackSnapshot),
                 elevationGainM = elevGain,
+                sportType = cur.sportType.name,
+                avgPaceSecPerKm = avgPace,
+                gapSecPerKm = avgGap,
+                inclineAvgPct = avgIncline,
+                gearId = cur.selectedGearId,
+                beaconEventId = beaconId,
             )
             val savedId = repository.saveRide(entity)
+            val savedEntity = entity.copy(id = savedId)
+
+            // Attribute mileage to selected or default gear
+            val targetCat = if (isRun) "RUNNING" else "CYCLING"
+            val gearToCredit = cur.selectedGearId
+                ?: gearItems.value.firstOrNull { !it.retired && it.sportCategory == targetCat && it.isDefault }?.id
+            if (gearToCredit != null) {
+                repository.recordGearMileage(gearToCredit, savedEntity.distanceKm, savedEntity.durationSec)
+            }
+
             cur.activePlanId?.let { planId ->
                 repository.markPlanCompleted(planId, savedId)
             }
+
+            // Auto-stop Live Beacon if active
+            if (liveBeaconState.value.active) {
+                liveBeacon.stopBeacon(cur.sportType, sum.seconds, cur.distanceKm, repository.getRelaysOnce())
+            }
+
+            // Auto-write to Android Health Connect if authorized
+            if (healthConnectState.value.hasPermissions) {
+                healthConnect.writeExerciseSession(savedEntity)
+            }
+
+            // Optional mirror to user-selected SAF Backup Folder
+            val backupUri = profile.backupFolderUri
+            if (!backupUri.isNullOrBlank()) {
+                runCatching {
+                    val snap = repository.createBackupSnapshotJson()
+                    val env = nostrManager.encryptBackupEnvelope(snap).getOrThrow()
+                    SafFolderBackupManager.writeEncryptedBackupToFolder(
+                        appContext,
+                        backupUri,
+                        env,
+                        savedEntity,
+                    )
+                }
+            }
+
             stats.reset()
             gpsTracker.resetSession()
             distanceMeters = 0.0
+            treadmillElevGainM = 0.0
+            inclineAccum = 0.0
+            inclineSamples = 0
+            gapSecAccum = 0.0
+            gapSamples = 0
             lastSpokenStepIndex = -1
-            ttsEngine.speak("Ride saved", enabled = overview.value.profile.ttsEnabled)
+            ttsEngine.speak("${cur.sportType.label} saved", enabled = profile.ttsEnabled)
+            val savedSummaryText = if (isRun) {
+                "Run saved (${RunningMetricsEngine.formatPace(avgPace)}/km · ${savedEntity.tss.roundToInt()} rTSS)"
+            } else {
+                "Ride saved (${savedEntity.tss.roundToInt()} TSS · ${savedEntity.normalizedPower} W NP)"
+            }
             _liveRide.update {
                 it.copy(
                     status = WatchStatus.IDLE,
@@ -568,17 +808,28 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
                     targetChart = emptyList(),
                     wBalChart = emptyList(),
                     lastSavedRideId = savedId,
-                    toastMessage = "Ride saved (${entity.tss.roundToInt()} TSS · ${entity.normalizedPower} W NP)",
+                    toastMessage = savedSummaryText,
                 )
             }
         }
     }
 
     fun discardRide() {
+        val cur = _liveRide.value
         RideForegroundService.stop(appContext)
+        if (liveBeaconState.value.active) {
+            viewModelScope.launch {
+                liveBeacon.stopBeacon(cur.sportType, cur.elapsedSec, cur.distanceKm, repository.getRelaysOnce())
+            }
+        }
         stats.reset()
         gpsTracker.resetSession()
         distanceMeters = 0.0
+        treadmillElevGainM = 0.0
+        inclineAccum = 0.0
+        inclineSamples = 0
+        gapSecAccum = 0.0
+        gapSamples = 0
         lastSpokenStepIndex = -1
         _liveRide.update {
             it.copy(
@@ -592,7 +843,7 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
                 hrChart = emptyList(),
                 targetChart = emptyList(),
                 wBalChart = emptyList(),
-                toastMessage = "Ride discarded",
+                toastMessage = "Session discarded",
             )
         }
     }
@@ -620,16 +871,285 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadWorkoutOnRide(workout: StructuredWorkout?, planId: Long? = null) {
-        val ftp = overview.value.profile.ftp
-        val firstPower = workout?.steps?.firstOrNull()?.powerStartFtp?.times(ftp)?.roundToInt() ?: _liveRide.value.powerTarget
+        val profile = overview.value.profile
+        val firstFrac = workout?.steps?.firstOrNull()?.powerStartFtp
+        val firstPower = firstFrac?.times(profile.ftp)?.roundToInt() ?: _liveRide.value.powerTarget
+        val nextSport = workout?.sport ?: _liveRide.value.sportType
+        val firstRunSpeed = if (nextSport.isRunning && firstFrac != null) {
+            RunningMetricsEngine.targetSpeedKmhForStep(firstFrac, profile.thresholdPaceSecPerKm)
+        } else _liveRide.value.treadmillTargetSpeedKmh
+
+        if (workout != null && nextSport != _liveRide.value.sportType && _liveRide.value.status == WatchStatus.IDLE) {
+            updateProfile { it.copy(activeSport = nextSport) }
+        }
+        val targetCat = if (nextSport.isRunning) "RUNNING" else "CYCLING"
+        val defaultGear = gearItems.value.firstOrNull { !it.retired && it.sportCategory == targetCat && it.isDefault }?.id
+            ?: gearItems.value.firstOrNull { !it.retired && it.sportCategory == targetCat }?.id
+
         _liveRide.update {
             it.copy(
+                sportType = if (it.status == WatchStatus.IDLE) nextSport else it.sportType,
+                selectedGearId = defaultGear ?: it.selectedGearId,
                 activeWorkout = workout,
                 activePlanId = planId,
                 activeStep = workout?.stepAt(0),
                 powerTarget = firstPower.coerceIn(50, 1000),
+                treadmillTargetSpeedKmh = firstRunSpeed,
                 readinessSuggestionDismissed = false,
-                toastMessage = workout?.let { w -> "Loaded ${w.name}" } ?: "Switched to Free Ride",
+                toastMessage = workout?.let { w -> "Loaded ${w.name}" } ?: "Switched to Free Session",
+            )
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Multi-Sport, Treadmill Controls, Custom Tile Studio & Live Beacon
+    // -------------------------------------------------------------------------
+
+    fun setSportType(sport: SportType) {
+        if (_liveRide.value.status != WatchStatus.IDLE) {
+            showToast("Finish or discard the current session before switching sports")
+            return
+        }
+        val targetCat = if (sport.isRunning) "RUNNING" else "CYCLING"
+        val defaultGear = gearItems.value.firstOrNull { !it.retired && it.sportCategory == targetCat && it.isDefault }?.id
+            ?: gearItems.value.firstOrNull { !it.retired && it.sportCategory == targetCat }?.id
+        updateProfile { it.copy(activeSport = sport) }
+        _liveRide.update {
+            it.copy(
+                sportType = sport,
+                selectedGearId = defaultGear,
+                inclinePct = if (sport == SportType.TREADMILL_RUN) 1.0 else 0.0,
+                toastMessage = "Mode: ${sport.label}",
+            )
+        }
+    }
+
+    fun adjustTreadmillSpeed(deltaKmh: Double) {
+        _liveRide.update { r ->
+            val next = (((r.treadmillTargetSpeedKmh + deltaKmh) * 10.0).roundToInt() / 10.0).coerceIn(4.0, 24.0)
+            r.copy(treadmillTargetSpeedKmh = next)
+        }
+        val r = _liveRide.value
+        if (bleState.value.treadmillConnected) {
+            bleManager.setTreadmillTarget(r.treadmillTargetSpeedKmh, r.inclinePct)
+        }
+    }
+
+    fun adjustTreadmillIncline(deltaPct: Double) {
+        _liveRide.update { r ->
+            val next = (((r.inclinePct + deltaPct) * 10.0).roundToInt() / 10.0).coerceIn(-3.0, 18.0)
+            r.copy(inclinePct = next)
+        }
+        val r = _liveRide.value
+        if (bleState.value.treadmillConnected) {
+            bleManager.setTreadmillTarget(r.treadmillTargetSpeedKmh, r.inclinePct)
+        }
+    }
+
+    fun selectGearForRide(gearId: Long?) {
+        _liveRide.update { it.copy(selectedGearId = gearId) }
+    }
+
+    fun updateTileLayout(sport: SportType, tiles: List<MetricTileId>) {
+        if (tiles.isEmpty()) return
+        updateProfile { p ->
+            if (sport.isRunning) p.copy(tileLayoutRunning = tiles)
+            else p.copy(tileLayoutCycling = tiles)
+        }
+    }
+
+    fun updateTileDensity(density: TileGridDensity) {
+        updateProfile { it.copy(tileGridDensity = density) }
+    }
+
+    fun resetTileLayout(sport: SportType) {
+        updateProfile { p ->
+            if (sport.isRunning) p.copy(tileLayoutRunning = MetricTileId.defaultRunning, tileGridDensity = TileGridDensity.BALANCED_2)
+            else p.copy(tileLayoutCycling = MetricTileId.defaultCycling, tileGridDensity = TileGridDensity.BALANCED_2)
+        }
+        showToast("Reset ${sport.label} dashboard tiles to default")
+    }
+
+    fun toggleLiveBeacon() {
+        val cur = liveBeaconState.value
+        val ride = _liveRide.value
+        val profile = overview.value.profile
+        if (cur.active) {
+            viewModelScope.launch {
+                liveBeacon.stopBeacon(ride.sportType, ride.elapsedSec, ride.distanceKm, repository.getRelaysOnce())
+                showToast("Live Beacon stopped")
+            }
+        } else {
+            liveBeacon.startBeacon(profile.beaconPrivacy, profile.beaconIncludeTelemetry)
+            viewModelScope.launch {
+                val lastPt = gpsTracker.snapshotTrackPoints().lastOrNull()
+                liveBeacon.publishPulseIfDue(
+                    sport = ride.sportType,
+                    elapsedSec = ride.elapsedSec,
+                    distanceKm = ride.distanceKm,
+                    powerWatts = ride.power3s,
+                    paceSecPerKm = ride.currentPaceSecPerKm,
+                    hrBpm = ride.heartRate,
+                    lat = lastPt?.lat,
+                    lon = lastPt?.lon,
+                    relays = repository.getRelaysOnce(),
+                    force = true,
+                )
+            }
+            showToast("Live Beacon started (${profile.beaconPrivacy.label})")
+        }
+    }
+
+    fun updateBeaconSettings(privacy: BeaconPrivacyMode, includeTelemetry: Boolean) {
+        updateProfile { it.copy(beaconPrivacy = privacy, beaconIncludeTelemetry = includeTelemetry) }
+        liveBeacon.updateSettings(privacy, includeTelemetry)
+    }
+
+    // -------------------------------------------------------------------------
+    // Gear Garage, Quests & Shareable PNG Cards
+    // -------------------------------------------------------------------------
+
+    fun addGearItem(name: String, sportCategory: String, brandModel: String, maxLifespanKm: Double, makeDefault: Boolean) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            repository.addGearItem(name, sportCategory, brandModel, maxLifespanKm, makeDefault)
+            showToast("Added gear: ${name.trim()}")
+        }
+    }
+
+    fun setDefaultGear(id: Long, sportCategory: String) {
+        viewModelScope.launch {
+            repository.setDefaultGear(id, sportCategory)
+            showToast("Updated default ${sportCategory.lowercase()} gear")
+        }
+    }
+
+    fun setGearRetired(id: Long, retired: Boolean) {
+        viewModelScope.launch {
+            repository.setGearRetired(id, retired)
+            showToast(if (retired) "Gear retired" else "Gear restored to active garage")
+        }
+    }
+
+    fun deleteGearItem(id: Long) {
+        viewModelScope.launch {
+            repository.deleteGearItem(id)
+            showToast("Removed gear item")
+        }
+    }
+
+    fun addGearComponent(gearId: Long, name: String, serviceIntervalKm: Double) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            repository.addGearComponent(gearId, name, serviceIntervalKm)
+            showToast("Added wear component: ${name.trim()}")
+        }
+    }
+
+    fun logComponentService(componentId: Long) {
+        viewModelScope.launch {
+            repository.logComponentService(componentId, LocalDate.now().toString())
+            showToast("Component service logged (wear reset to 0 km)")
+        }
+    }
+
+    fun deleteGearComponent(componentId: Long) {
+        viewModelScope.launch { repository.deleteGearComponent(componentId) }
+    }
+
+    fun claimQuest(questKey: String) {
+        viewModelScope.launch {
+            repository.claimQuest(questKey, LocalDate.now().toString())
+            showToast("Quest badge claimed!")
+        }
+    }
+
+    suspend fun renderShareCardUri(rideId: Long): Result<Uri> = withContext(Dispatchers.IO) {
+        runCatching {
+            val ride = repository.getRideById(rideId) ?: error("Activity not found")
+            val gearName = ride.gearId?.let { gid ->
+                repository.getAllGearOnce().firstOrNull { it.id == gid }?.name
+            }
+            ShareCardRenderer.renderToShareUri(appContext, ride, gearName)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Android Health Connect, Garmin Connect & SAF Backup Folder
+    // -------------------------------------------------------------------------
+
+    fun refreshHealthConnectStatus() {
+        viewModelScope.launch { healthConnect.refreshStatus() }
+    }
+
+    fun syncHealthConnect() {
+        viewModelScope.launch {
+            healthConnect.syncWellness(repository).fold(
+                onSuccess = { n -> showToast("Health Connect synced $n wellness day(s)") },
+                onFailure = { e -> showToast(e.message ?: "Health Connect sync error") },
+            )
+        }
+    }
+
+    fun saveGarminCredentials(clientId: String, clientSecret: String) {
+        if (garminConnector.saveCredentials(clientId, clientSecret)) {
+            showToast("Saved Garmin OAuth credentials in Keystore")
+        } else {
+            showToast("Enter both Garmin Client ID and Client Secret")
+        }
+    }
+
+    fun buildGarminAuthUri(): Result<Uri> = garminConnector.buildAuthUri()
+
+    fun disconnectGarmin() {
+        garminConnector.disconnect()
+        showToast("Disconnected Garmin Connect")
+    }
+
+    fun importGarminFileFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val displayName = queryDisplayName(uri) ?: "garmin_export"
+            val profile = repository.getProfileOnce()
+            garminConnector.importGarminFileFromUri(appContext, uri, displayName, repository, profile).fold(
+                onSuccess = { msg -> showToast(msg) },
+                onFailure = { e -> showToast("Garmin import failed: ${e.message}") },
+            )
+        }
+    }
+
+    fun setBackupFolderUri(treeUri: Uri) {
+        val ok = SafFolderBackupManager.persistTreePermission(appContext, treeUri)
+        if (ok) {
+            updateProfile { it.copy(backupFolderUri = treeUri.toString()) }
+            showToast("Backup folder connected (SAF)")
+        } else {
+            showToast("Could not persist folder permission")
+        }
+    }
+
+    fun clearBackupFolder() {
+        updateProfile { it.copy(backupFolderUri = "") }
+        showToast("Disconnected local backup folder")
+    }
+
+    fun backupNowToSafFolder() {
+        val uriStr = overview.value.profile.backupFolderUri
+        if (uriStr.isNullOrBlank()) {
+            showToast("Choose a local backup folder first")
+            return
+        }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val snap = repository.createBackupSnapshotJson()
+                    val env = nostrManager.encryptBackupEnvelope(snap).getOrThrow()
+                    val latest = overview.value.rides.firstOrNull()
+                    SafFolderBackupManager.writeEncryptedBackupToFolder(appContext, uriStr, env, latest).getOrThrow()
+                }
+            }
+            res.fold(
+                onSuccess = { msg -> showToast(msg) },
+                onFailure = { e -> showToast(e.message ?: "Folder backup failed") },
             )
         }
     }
@@ -846,9 +1366,30 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
     fun buildStravaAuthUri(): Result<Uri> = connectors.buildStravaAuthUri()
     fun buildIntervalsAuthUri(): Result<Uri> = connectors.buildIntervalsAuthUri()
 
+    fun saveStravaCredentials(clientId: String, clientSecret: String) {
+        if (connectors.saveStravaCredentials(clientId, clientSecret)) {
+            showToast("Saved Strava OAuth credentials to Keystore")
+        } else {
+            showToast("Enter both Strava Client ID and Client Secret")
+        }
+    }
+
+    fun saveIntervalsCredentials(clientId: String, clientSecret: String) {
+        if (connectors.saveIntervalsCredentials(clientId, clientSecret)) {
+            showToast("Saved Intervals.icu OAuth credentials to Keystore")
+        } else {
+            showToast("Enter both Intervals.icu Client ID and Client Secret")
+        }
+    }
+
     fun handleOAuthCallback(uri: Uri) {
         viewModelScope.launch {
-            val res = connectors.handleOAuthCallback(uri)
+            val state = uri.getQueryParameter("state").orEmpty()
+            val res = if (state.startsWith("garmin:")) {
+                garminConnector.handleOAuthCallback(uri)
+            } else {
+                connectors.handleOAuthCallback(uri)
+            }
             res.fold(
                 onSuccess = { msg -> showToast(msg) },
                 onFailure = { e -> showToast(e.message ?: "OAuth sign-in failed") },
@@ -1083,17 +1624,21 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
         }
         return PhoneLinkTelemetrySnapshot(
             status = r.status.name,
-            workoutName = r.activeWorkout?.name ?: "Free Ride",
+            workoutName = r.activeWorkout?.name ?: "Free ${r.sportType.label}",
             trainerMode = r.trainerMode.label,
             targetLabel = tgtLabel,
             power3s = r.power3s,
             heartRate = r.heartRate,
-            cadence = r.cadence,
+            cadence = if (r.sportType.isRunning) r.runCadenceSpm else r.cadence,
             speedKmh = r.speedKmh,
             distanceKm = r.distanceKm,
             elapsedSec = r.elapsedSec,
             tss = r.summary.tss,
             wBalPct = r.summary.wBalPct.roundToInt(),
+            sportType = r.sportType.name,
+            paceLabel = RunningMetricsEngine.formatPace(r.currentPaceSecPerKm),
+            inclinePct = r.inclinePct,
+            beaconActive = liveBeaconState.value.active,
         )
     }
 

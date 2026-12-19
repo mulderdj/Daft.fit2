@@ -43,9 +43,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import fit.daft.app.R
+import fit.daft.app.data.GearComponentEntity
+import fit.daft.app.data.GearItemEntity
 import fit.daft.app.data.decodeIntCsv
 import fit.daft.app.domain.CpFitResult
 import fit.daft.app.domain.PowerZone
+import fit.daft.app.domain.QuestSummary
 import fit.daft.app.domain.RampLevel
 import fit.daft.app.domain.StructuredWorkout
 import fit.daft.app.domain.TrainingLoadEngine
@@ -66,13 +69,24 @@ import kotlin.math.roundToInt
 @Composable
 fun ProgressScreen(
     overview: TrainingOverviewState,
+    gearItems: List<GearItemEntity>,
+    gearComponents: List<GearComponentEntity>,
+    questSummary: QuestSummary,
     onLoadWorkout: (StructuredWorkout) -> Unit,
     onLogHealth: (dayIso: String, hrvMs: Int?, restingHr: Int?, sleepMinutes: Int?, bodyBattery: Int?) -> Unit,
+    onAddGear: (name: String, sportCategory: String, brandModel: String, maxLifespanKm: Double, makeDefault: Boolean) -> Unit,
+    onSetDefaultGear: (id: Long, sportCategory: String) -> Unit,
+    onSetGearRetired: (id: Long, retired: Boolean) -> Unit,
+    onDeleteGear: (id: Long) -> Unit,
+    onAddGearComponent: (gearId: Long, name: String, serviceIntervalKm: Double) -> Unit,
+    onLogComponentService: (componentId: Long) -> Unit,
+    onDeleteGearComponent: (componentId: Long) -> Unit,
+    onClaimQuest: (String) -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalDaftColors.current
-    val filters = listOf("All", "Fitness", "Power", "Health", "Model")
+    val filters = listOf("All", "Fitness", "Power", "Health", "Model", "Gear", "Quests")
     var selectedFilter by rememberSaveable { mutableStateOf("All") }
     var showHealthDialog by remember { mutableStateOf(false) }
 
@@ -422,6 +436,33 @@ fun ProgressScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // 4. Bike & Running Shoe Gear Garage
+        if (selectedFilter == "All" || selectedFilter == "Gear") {
+            item {
+                GearGarageSection(
+                    gearItems = gearItems,
+                    gearComponents = gearComponents,
+                    onAddGear = onAddGear,
+                    onSetDefault = onSetDefaultGear,
+                    onSetRetired = onSetGearRetired,
+                    onDeleteGear = onDeleteGear,
+                    onAddComponent = onAddGearComponent,
+                    onLogService = onLogComponentService,
+                    onDeleteComponent = onDeleteGearComponent,
+                )
+            }
+        }
+
+        // 5. Streaks & Weekly/Monthly Training Quests
+        if (selectedFilter == "All" || selectedFilter == "Quests") {
+            item {
+                QuestsSection(
+                    summary = questSummary,
+                    onClaimQuest = onClaimQuest,
+                )
             }
         }
     }
