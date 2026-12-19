@@ -17,14 +17,19 @@ import kotlinx.coroutines.flow.map
 private val Context.dataStore by preferencesDataStore(name = "daft_fit_prefs")
 
 enum class ThemeMode(val label: String) {
-    DARK("Dark"),
     LIGHT("Light"),
+    DARK("Dark"),
     OUTDOOR("Outdoor"),
 }
 
+enum class ShadeStyle(val label: String, val shortLabel: String) {
+    SWISS("Swiss Tonal", "SWISS"),
+    HARD("Hard Shade", "HARD"),
+}
+
 enum class DaftPalette(val label: String) {
-    DAFT("DAFT"),
-    SLATE("Slate"),
+    DAFT("TRAC Vermilion"),
+    SLATE("Slate Cobalt"),
     CARBON("Carbon Volt"),
     FOREST("Alpine Forest"),
     CRIMSON("Velodrome Crimson"),
@@ -50,7 +55,8 @@ data class RiderProfile(
     val useModelCpForWBal: Boolean = true,
     val ttsEnabled: Boolean = true,
     val gpsEnabled: Boolean = false,
-    val themeMode: ThemeMode = ThemeMode.DARK,
+    val themeMode: ThemeMode = ThemeMode.LIGHT,
+    val shadeStyle: ShadeStyle = ShadeStyle.SWISS,
     val palette: DaftPalette = DaftPalette.DAFT,
 )
 
@@ -76,6 +82,7 @@ class UserPreferencesRepository(private val context: Context) {
         val TTS_ENABLED = booleanPreferencesKey("tts_enabled")
         val GPS_ENABLED = booleanPreferencesKey("gps_enabled")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val SHADE_STYLE = stringPreferencesKey("shade_style")
         val PALETTE = stringPreferencesKey("palette")
     }
 
@@ -99,7 +106,8 @@ class UserPreferencesRepository(private val context: Context) {
         useModelCpForWBal = prefs[Keys.USE_MODEL_CP] ?: true,
         ttsEnabled = prefs[Keys.TTS_ENABLED] ?: true,
         gpsEnabled = prefs[Keys.GPS_ENABLED] ?: false,
-        themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.DARK,
+        themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.LIGHT,
+        shadeStyle = prefs[Keys.SHADE_STYLE]?.let { runCatching { ShadeStyle.valueOf(it) }.getOrNull() } ?: ShadeStyle.SWISS,
         palette = prefs[Keys.PALETTE]?.let { runCatching { DaftPalette.valueOf(it) }.getOrNull() } ?: DaftPalette.DAFT,
     )
 
@@ -133,6 +141,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[Keys.TTS_ENABLED] = next.ttsEnabled
             prefs[Keys.GPS_ENABLED] = next.gpsEnabled
             prefs[Keys.THEME_MODE] = next.themeMode.name
+            prefs[Keys.SHADE_STYLE] = next.shadeStyle.name
             prefs[Keys.PALETTE] = next.palette.name
         }
     }

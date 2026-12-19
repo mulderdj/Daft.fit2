@@ -30,7 +30,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -55,6 +54,7 @@ import fit.daft.app.data.GearItemEntity
 import fit.daft.app.domain.QuestSummary
 import fit.daft.app.ui.components.DaftCard
 import fit.daft.app.ui.components.MetricTile
+import fit.daft.app.ui.components.SegmentedWearBar
 import fit.daft.app.ui.theme.LocalDaftColors
 import kotlin.math.roundToInt
 
@@ -216,11 +216,10 @@ fun GearGarageSection(
                                     )
                                 }
                                 Spacer(Modifier.height(4.dp))
-                                LinearProgressIndicator(
-                                    progress = { shoePct },
-                                    modifier = Modifier.fillMaxWidth().height(6.dp),
-                                    color = barColor,
-                                    trackColor = colors.surface,
+                                SegmentedWearBar(
+                                    fraction = shoePct,
+                                    segments = 10,
+                                    warningThreshold = 0.80f,
                                 )
                             }
 
@@ -276,11 +275,10 @@ fun GearGarageSection(
                                                 }
                                             }
                                         }
-                                        LinearProgressIndicator(
-                                            progress = { ratio },
-                                            modifier = Modifier.fillMaxWidth().height(5.dp),
-                                            color = compColor,
-                                            trackColor = colors.surface,
+                                        SegmentedWearBar(
+                                            fraction = ratio,
+                                            segments = 10,
+                                            warningThreshold = 0.80f,
                                         )
                                     }
                                 }
@@ -436,11 +434,10 @@ fun QuestsSection(
                     )
                 }
                 Spacer(Modifier.height(4.dp))
-                LinearProgressIndicator(
-                    progress = { quest.fraction },
-                    modifier = Modifier.fillMaxWidth().height(6.dp),
-                    color = accent,
-                    trackColor = colors.surface2,
+                SegmentedWearBar(
+                    fraction = quest.fraction,
+                    segments = 10,
+                    forceAccentColor = accent,
                 )
             }
         }

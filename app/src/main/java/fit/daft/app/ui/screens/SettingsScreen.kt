@@ -56,6 +56,7 @@ import fit.daft.app.R
 import fit.daft.app.data.DaftPalette
 import fit.daft.app.data.NostrRelayEntity
 import fit.daft.app.data.RiderProfile
+import fit.daft.app.data.ShadeStyle
 import fit.daft.app.data.ThemeMode
 import fit.daft.app.domain.RunningMetricsEngine
 import fit.daft.app.nostr.NostrIdentityState
@@ -66,6 +67,8 @@ import fit.daft.app.sync.ConnectorStatusState
 import fit.daft.app.sync.GarminConnectorState
 import fit.daft.app.sync.HealthConnectState
 import fit.daft.app.ui.components.DaftCard
+import fit.daft.app.ui.components.flatShadeBorder
+import fit.daft.app.ui.components.flatShadeShadow
 import fit.daft.app.ui.theme.LocalDaftColors
 import fit.daft.app.ui.theme.daftColorsFor
 
@@ -83,6 +86,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onUpdateProfile: ((RiderProfile) -> RiderProfile) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
+    onShadeStyleChange: (ShadeStyle) -> Unit,
     onPaletteChange: (DaftPalette) -> Unit,
     onStartScan: () -> Unit,
     onStopScan: () -> Unit,
@@ -506,10 +510,10 @@ fun SettingsScreen(
             }
         }
 
-        // Appearance: Theme Mode & DAFT.fit Palettes
+        // Appearance: Theme Mode, Flat-Shade Depth Style & Palettes
         item {
             DaftCard {
-                Text("APPEARANCE & DISPLAY", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+                Text("APPEARANCE & DISPLAY // FLAT-SHADE", style = MaterialTheme.typography.labelMedium, color = colors.muted)
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -520,13 +524,53 @@ fun SettingsScreen(
                         Surface(
                             onClick = { onThemeModeChange(mode) },
                             modifier = Modifier.weight(1f).height(48.dp).testTag("theme_mode_${mode.name}"),
-                            shape = RoundedCornerShape(4.dp),
-                            color = if (sel) colors.accent else colors.surface2,
-                            border = BorderStroke(1.dp, if (sel) colors.accent else colors.line),
+                            shape = RoundedCornerShape(2.dp),
+                            color = if (sel) colors.ink else colors.recessed,
+                            border = BorderStroke(1.dp, if (sel) colors.ink else colors.line),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
                                     text = mode.label.uppercase(),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (sel) colors.inkInverse else colors.ink,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text("SHADE STYLE", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Swiss Tonal uses crisp hairline borders; Hard Shade adds 1.5dp strong borders and 0px-blur offset shadows.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ShadeStyle.entries.forEach { style ->
+                        val sel = profile.shadeStyle == style
+                        Surface(
+                            onClick = { onShadeStyleChange(style) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .flatShadeShadow(cornerRadius = 2.dp, offsetDp = if (style == ShadeStyle.HARD) 2.dp else 0.dp)
+                                .testTag("shade_style_${style.name}"),
+                            shape = RoundedCornerShape(2.dp),
+                            color = if (sel) colors.accent else colors.recessed,
+                            border = BorderStroke(
+                                width = if (style == ShadeStyle.HARD) 1.5.dp else 1.dp,
+                                color = if (sel) colors.accent else if (style == ShadeStyle.HARD) colors.borderStrong else colors.line,
+                            ),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = style.label.uppercase(),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = if (sel) colors.onAccent else colors.ink,
                                 )
@@ -545,9 +589,9 @@ fun SettingsScreen(
                         Surface(
                             onClick = { onPaletteChange(pal) },
                             modifier = Modifier.fillMaxWidth().height(52.dp).testTag("palette_${pal.name}"),
-                            shape = RoundedCornerShape(4.dp),
-                            color = colors.surface2,
-                            border = BorderStroke(if (sel) 2.dp else 1.dp, if (sel) colors.accent else colors.line),
+                            shape = RoundedCornerShape(2.dp),
+                            color = colors.recessed,
+                            border = if (sel) BorderStroke(2.dp, colors.accent) else flatShadeBorder(),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
@@ -557,6 +601,7 @@ fun SettingsScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Box(Modifier.size(16.dp).background(preview.bg, RoundedCornerShape(2.dp)))
+                                        Box(Modifier.size(16.dp).background(preview.surface, RoundedCornerShape(2.dp)))
                                         Box(Modifier.size(16.dp).background(preview.accent, RoundedCornerShape(2.dp)))
                                         Box(Modifier.size(16.dp).background(preview.good, RoundedCornerShape(2.dp)))
                                     }

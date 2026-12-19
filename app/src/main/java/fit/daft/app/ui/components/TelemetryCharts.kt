@@ -65,13 +65,14 @@ fun DaftCard(
 ) {
     val colors = LocalDaftColors.current
     val shape = RoundedCornerShape(4.dp)
+    val border = flatShadeBorder()
     if (onClick != null) {
         Surface(
             onClick = onClick,
-            modifier = modifier,
+            modifier = modifier.flatShadeShadow(cornerRadius = 4.dp, offsetDp = 3.dp),
             shape = shape,
             color = colors.surface,
-            border = BorderStroke(1.dp, colors.line),
+            border = border,
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (accentBarColor != null) {
@@ -82,10 +83,10 @@ fun DaftCard(
         }
     } else {
         Surface(
-            modifier = modifier,
+            modifier = modifier.flatShadeShadow(cornerRadius = 4.dp, offsetDp = 3.dp),
             shape = shape,
             color = colors.surface,
-            border = BorderStroke(1.dp, colors.line),
+            border = border,
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (accentBarColor != null) {
@@ -108,15 +109,15 @@ fun MetricTile(
 ) {
     val colors = LocalDaftColors.current
     Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(4.dp),
+        modifier = modifier.flatShadeShadow(cornerRadius = 2.dp, offsetDp = 2.dp),
+        shape = RoundedCornerShape(2.dp),
         color = colors.surface,
-        border = BorderStroke(1.dp, colors.line),
+        border = flatShadeBorder(),
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text(
                 text = label.uppercase(),
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 color = colors.muted,
                 maxLines = 1,
             )
@@ -133,7 +134,7 @@ fun MetricTile(
                         text = unit,
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.muted,
-                        modifier = Modifier.padding(bottom = 5.dp),
+                        modifier = Modifier.padding(bottom = 4.dp),
                     )
                 }
             }
@@ -162,8 +163,8 @@ fun WorkoutProfileCanvas(
 
     Canvas(
         modifier = modifier
-            .clip(RoundedCornerShape(3.dp))
-            .background(colors.bg),
+            .clip(RoundedCornerShape(2.dp))
+            .background(colors.recessed),
     ) {
         val w = size.width
         val h = size.height
@@ -171,7 +172,7 @@ fun WorkoutProfileCanvas(
 
         // Subtle FTP reference dashed line
         drawLine(
-            color = colors.line,
+            color = colors.chartGrid,
             start = Offset(0f, ftpY),
             end = Offset(w, ftpY),
             strokeWidth = 1.dp.toPx(),
@@ -227,8 +228,8 @@ fun LiveRideTelemetryCanvas(
     val colors = LocalDaftColors.current
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(colors.bg),
+            .clip(RoundedCornerShape(2.dp))
+            .background(colors.recessed),
     ) {
         if (powerSeries.size < 2) {
             Text(
@@ -354,20 +355,23 @@ fun ZoneDistributionBar(
         modifier = modifier
             .height(height)
             .clip(RoundedCornerShape(2.dp))
-            .background(colors.surface2),
+            .background(colors.recessed),
     ) {
-        val total = zones.sumOf { it.seconds }
+        val nonZero = zones.filter { it.seconds > 0 }
+        val total = nonZero.sumOf { it.seconds }
         if (total <= 0) return@Canvas
+        val gapPx = 2.dp.toPx()
+        val totalGaps = (nonZero.size - 1).coerceAtLeast(0) * gapPx
+        val usableW = (size.width - totalGaps).coerceAtLeast(1f)
         var x = 0f
-        for (z in zones) {
-            if (z.seconds <= 0) continue
-            val segW = (z.seconds.toFloat() / total.toFloat()) * size.width
+        nonZero.forEachIndexed { idx, z ->
+            val segW = ((z.seconds.toFloat() / total.toFloat()) * usableW).coerceAtLeast(2f)
             drawRect(
                 color = colors.zoneColor(z.zone),
                 topLeft = Offset(x, 0f),
                 size = Size(segW, size.height),
             )
-            x += segW
+            x += segW + if (idx < nonZero.lastIndex) gapPx else 0f
         }
     }
 }
@@ -380,8 +384,8 @@ fun PmcChartCanvas(
     val colors = LocalDaftColors.current
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(colors.bg),
+            .clip(RoundedCornerShape(2.dp))
+            .background(colors.recessed),
     ) {
         if (points.size < 2) {
             Text(
@@ -482,8 +486,8 @@ fun PowerCurveCanvas(
     val colors = LocalDaftColors.current
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(colors.bg),
+            .clip(RoundedCornerShape(2.dp))
+            .background(colors.recessed),
     ) {
         if (points.size < 2) {
             Text(

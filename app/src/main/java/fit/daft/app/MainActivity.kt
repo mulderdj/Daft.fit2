@@ -21,15 +21,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DirectionsBike
 import androidx.compose.material.icons.filled.DynamicFeed
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -56,6 +61,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -66,7 +72,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
-import fit.daft.app.domain.RunningMetricsEngine
+import fit.daft.app.data.ShadeStyle
+import fit.daft.app.data.ThemeMode
 import fit.daft.app.domain.RunningMetricsEngine
 import fit.daft.app.ui.DaftViewModel
 import fit.daft.app.ui.LiveRideState
@@ -80,6 +87,7 @@ import fit.daft.app.ui.screens.RideScreen
 import fit.daft.app.ui.screens.SettingsScreen
 import fit.daft.app.ui.theme.DaftFitTheme
 import fit.daft.app.ui.theme.LocalDaftColors
+import fit.daft.app.ui.theme.LocalShadeStyle
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -179,6 +187,7 @@ fun DaftAppRoot(
 
     DaftFitTheme(
         themeMode = overview.profile.themeMode,
+        shadeStyle = overview.profile.shadeStyle,
         palette = overview.profile.palette,
     ) {
         val colors = LocalDaftColors.current
@@ -222,11 +231,35 @@ fun DaftAppRoot(
             }
         }
 
+        val activeTabLabel = when {
+            currentDestination?.hasRoute<FeedRoute>() == true -> "FEED"
+            currentDestination?.hasRoute<PlanRoute>() == true -> "PLAN"
+            currentDestination?.hasRoute<ProgressRoute>() == true -> "PROGRESS"
+            else -> "RIDE"
+        }
+
         Scaffold(
             modifier = Modifier.fillMaxSize().background(colors.bg),
             containerColor = colors.bg,
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                if (isTopLevel) {
+                    FlatShadeBrandTopBar(
+                        activeTab = activeTabLabel,
+                        themeMode = overview.profile.themeMode,
+                        shadeStyle = overview.profile.shadeStyle,
+                        onToggleTheme = {
+                            val next = if (overview.profile.themeMode == ThemeMode.DARK) ThemeMode.LIGHT else ThemeMode.DARK
+                            vm.updateThemeMode(next)
+                        },
+                        onToggleShade = {
+                            val next = if (overview.profile.shadeStyle == ShadeStyle.SWISS) ShadeStyle.HARD else ShadeStyle.SWISS
+                            vm.updateShadeStyle(next)
+                        },
+                    )
+                }
+            },
             bottomBar = {
                 if (!useNavRail && isTopLevel) {
                     Column {
@@ -236,6 +269,10 @@ fun DaftAppRoot(
                                 onReturnToRide = { navigateTopLevel(RideRoute) },
                             )
                         }
+                        HorizontalDivider(
+                            color = if (overview.profile.shadeStyle == ShadeStyle.HARD) colors.borderStrong else colors.line,
+                            thickness = if (overview.profile.shadeStyle == ShadeStyle.HARD) 1.5.dp else 1.dp,
+                        )
                         NavigationBar(
                             containerColor = colors.surface,
                             contentColor = colors.ink,
@@ -311,7 +348,7 @@ fun DaftAppRoot(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .widthIn(max = 840.dp),
+                            .widthIn(max = if (useNavRail) 1140.dp else 840.dp),
                     ) {
                         NavHost(
                             navController = navController,
@@ -360,9 +397,12 @@ fun DaftAppRoot(
                             composable<FeedRoute> {
                                 FeedScreen(
                                     overview = overview,
+                                    gearItems = gearItems,
+                                    gearComponents = gearComponents,
                                     nostrIdentity = nostrIdentity,
                                     nostrFollows = nostrFollows,
                                     nostrFeed = nostrFeed,
+                                    useNavRail = useNavRail,
                                     onOpenRideDetail = { rideId -> navController.navigate(RideAnalysisRoute(rideId)) },
                                     onLoadWorkout = { workout, planId ->
                                         vm.loadWorkoutOnRide(workout, planId)
@@ -436,6 +476,7 @@ fun DaftAppRoot(
                                     onBack = { navController.popBackStack() },
                                     onUpdateProfile = vm::updateProfile,
                                     onThemeModeChange = vm::updateThemeMode,
+                                    onShadeStyleChange = vm::updateShadeStyle,
                                     onPaletteChange = vm::updatePalette,
                                     onStartScan = vm::startBleScan,
                                     onStopScan = vm::stopBleScan,
@@ -559,5 +600,125 @@ private fun ActiveRideMiniBar(
                 color = colors.ink,
             )
         }
+    }
+}
+
+@Composable
+private fun FlatShadeBrandTopBar(
+    activeTab: String,
+    themeMode: ThemeMode,
+    shadeStyle: ShadeStyle,
+    onToggleTheme: () -> Unit,
+    onToggleShade: () -> Unit,
+) {
+    val colors = LocalDaftColors.current
+    val currentShade = LocalShadeStyle.current
+    val borderColor = if (currentShade == ShadeStyle.HARD) colors.borderStrong else colors.line
+    val isDark = themeMode == ThemeMode.DARK
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surface)
+            .statusBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Left: Industrial Brand Wordmark + Vermilion Square Mark + / TAB
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "DAFT.fit",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.ink,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .background(colors.accent),
+                )
+                Text(
+                    text = "/ $activeTab",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.muted,
+                )
+            }
+
+            // Right: Live Theme Mode & Shade Style Switchers (48.dp touch targets)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Surface(
+                    onClick = onToggleShade,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("topbar_shade_toggle"),
+                    shape = RoundedCornerShape(2.dp),
+                    color = if (shadeStyle == ShadeStyle.HARD) colors.ink else colors.recessed,
+                    border = BorderStroke(if (currentShade == ShadeStyle.HARD) 1.5.dp else 1.dp, borderColor),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Layers,
+                            contentDescription = "Toggle Swiss Tonal or Hard Shade",
+                            tint = if (shadeStyle == ShadeStyle.HARD) colors.inkInverse else colors.ink,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = shadeStyle.shortLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (shadeStyle == ShadeStyle.HARD) colors.inkInverse else colors.ink,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = onToggleTheme,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("topbar_theme_toggle"),
+                    shape = RoundedCornerShape(2.dp),
+                    color = colors.recessed,
+                    border = BorderStroke(if (currentShade == ShadeStyle.HARD) 1.5.dp else 1.dp, borderColor),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isDark) Icons.Default.DarkMode else Icons.Default.LightMode,
+                            contentDescription = "Toggle Light or Dark mode",
+                            tint = colors.accent,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = if (isDark) "DARK" else "LIGHT",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.ink,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
+        HorizontalDivider(
+            color = borderColor,
+            thickness = if (currentShade == ShadeStyle.HARD) 1.5.dp else 1.dp,
+        )
     }
 }

@@ -17,6 +17,7 @@ import fit.daft.app.data.NostrRelayEntity
 import fit.daft.app.data.PlannedWorkoutEntity
 import fit.daft.app.data.RideRecordEntity
 import fit.daft.app.data.RiderProfile
+import fit.daft.app.data.ShadeStyle
 import fit.daft.app.data.ThemeMode
 import fit.daft.app.data.UserPreferencesRepository
 import fit.daft.app.data.decodeBestWatts
@@ -1258,6 +1259,7 @@ class DaftViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateThemeMode(mode: ThemeMode) = updateProfile { it.copy(themeMode = mode) }
+    fun updateShadeStyle(style: ShadeStyle) = updateProfile { it.copy(shadeStyle = style) }
     fun updatePalette(palette: DaftPalette) = updateProfile { it.copy(palette = palette) }
 
     fun startBleScan() = bleManager.startScan()
