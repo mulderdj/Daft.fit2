@@ -4,7 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,13 +26,10 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -57,6 +52,10 @@ import fit.daft.app.domain.RunningMetricsEngine
 import fit.daft.app.domain.ZoneAllocation
 import fit.daft.app.sync.ConnectorStatusState
 import fit.daft.app.ui.components.DaftCard
+import fit.daft.app.ui.components.FlatActionButton
+import fit.daft.app.ui.components.FlatActionDropdown
+import fit.daft.app.ui.components.FlatDropdownSelector
+import fit.daft.app.ui.components.FlatMenuAction
 import fit.daft.app.ui.components.LiveRideTelemetryCanvas
 import fit.daft.app.ui.components.MetricTile
 import fit.daft.app.ui.components.ZoneDistributionBar
@@ -162,68 +161,19 @@ fun RideAnalysisScreen(
             }
         }
 
-        // Export, Sync & Nostr Share Actions
+        // Compact Share + Export/Sync Action Row
         item {
-            DaftCard {
-                Text("EXPORT, SYNC & SHARE", style = MaterialTheme.typography.labelMedium, color = colors.muted)
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { exportFitLauncher.launch("$slug.fit") },
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("export_fit_button"),
-                        shape = RoundedCornerShape(4.dp),
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("FIT", style = MaterialTheme.typography.labelLarge)
-                    }
-                    OutlinedButton(
-                        onClick = { exportGpxLauncher.launch("$slug.gpx") },
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("export_gpx_button"),
-                        shape = RoundedCornerShape(4.dp),
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("GPX", style = MaterialTheme.typography.labelLarge)
-                    }
-                    Button(
-                        onClick = onShareNostr,
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("share_nostr_button"),
-                        shape = RoundedCornerShape(4.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = stringResource(R.string.cd_share_nostr), modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (ride.nostrEventId != null) "SHARED" else "NOSTR", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = onUploadStrava,
-                        enabled = connectors.stravaConnected,
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("upload_strava_button"),
-                        shape = RoundedCornerShape(4.dp),
-                    ) {
-                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (ride.stravaActivityId != null) "STRAVA ✓" else "STRAVA", style = MaterialTheme.typography.labelMedium)
-                    }
-                    OutlinedButton(
-                        onClick = onUploadIntervals,
-                        enabled = connectors.intervalsConnected,
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("upload_intervals_button"),
-                        shape = RoundedCornerShape(4.dp),
-                    ) {
-                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (ride.intervalsActivityId != null) "INTERVALS ✓" else "INTERVALS", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Button(
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FlatActionButton(
+                    label = if (renderingCard) "RENDERING…" else "SHARE CARD",
+                    icon = Icons.Default.Image,
+                    accentActive = true,
                     onClick = {
-                        if (renderingCard) return@Button
+                        if (renderingCard) return@FlatActionButton
                         renderingCard = true
                         scope.launch {
                             onRenderShareCard().fold(
@@ -247,15 +197,45 @@ fun RideAnalysisScreen(
                             renderingCard = false
                         }
                     },
-                    enabled = !renderingCard,
-                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("share_png_card_button"),
-                    shape = RoundedCornerShape(4.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.good, contentColor = colors.onZone),
-                ) {
-                    Icon(Icons.Default.Image, contentDescription = stringResource(R.string.cd_share_card), modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (renderingCard) "RENDERING CARD…" else "SHARE PNG SUMMARY CARD", style = MaterialTheme.typography.labelLarge)
-                }
+                    modifier = Modifier.weight(1f).testTag("share_png_card_button"),
+                )
+                FlatActionDropdown(
+                    label = "EXPORT / SYNC",
+                    leadingIcon = Icons.Default.Share,
+                    fillWidth = true,
+                    actions = listOf(
+                        FlatMenuAction(
+                            label = "Export .FIT File",
+                            icon = Icons.Default.Download,
+                            onClick = { exportFitLauncher.launch("$slug.fit") },
+                        ),
+                        FlatMenuAction(
+                            label = "Export .GPX Track",
+                            icon = Icons.Default.Download,
+                            onClick = { exportGpxLauncher.launch("$slug.gpx") },
+                        ),
+                        FlatMenuAction(
+                            label = if (ride.nostrEventId != null) "Nostr Relay (Shared ✓)" else "Share to Nostr Relays",
+                            icon = Icons.Default.Share,
+                            highlighted = ride.nostrEventId == null,
+                            onClick = onShareNostr,
+                        ),
+                        FlatMenuAction(
+                            label = if (ride.stravaActivityId != null) "Strava (Uploaded ✓)" else "Upload to Strava",
+                            icon = Icons.Default.CloudUpload,
+                            enabled = connectors.stravaConnected,
+                            onClick = onUploadStrava,
+                        ),
+                        FlatMenuAction(
+                            label = if (ride.intervalsActivityId != null) "Intervals.icu (Uploaded ✓)" else "Upload to Intervals.icu",
+                            icon = Icons.Default.CloudUpload,
+                            enabled = connectors.intervalsConnected,
+                            onClick = onUploadIntervals,
+                        ),
+                    ),
+                    testTagName = "analysis_export_sync_dropdown",
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
 
@@ -368,45 +348,29 @@ fun RideAnalysisScreen(
             DaftCard {
                 Text("PERCEIVED EFFORT (RPE 1–10) & NOTES", style = MaterialTheme.typography.labelMedium, color = colors.muted)
                 Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    (1..5).forEach { r ->
-                        val active = selectedRpe == r
-                        Surface(
-                            onClick = { selectedRpe = r },
-                            modifier = Modifier.weight(1f).height(48.dp),
-                            shape = RoundedCornerShape(4.dp),
-                            color = if (active) colors.accent else colors.surface2,
-                            border = BorderStroke(1.dp, if (active) colors.accent else colors.line),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text("$r", style = MaterialTheme.typography.labelLarge, color = if (active) colors.onAccent else colors.ink)
-                            }
-                        }
-                    }
+                val rpeOptions = remember {
+                    listOf<Pair<Int?, String>>(
+                        null to "Not Set",
+                        1 to "1 · Very Easy",
+                        2 to "2 · Easy",
+                        3 to "3 · Moderate",
+                        4 to "4 · Somewhat Hard",
+                        5 to "5 · Hard",
+                        6 to "6 · Harder",
+                        7 to "7 · Very Hard",
+                        8 to "8 · Intense",
+                        9 to "9 · Near Max",
+                        10 to "10 · Maximal",
+                    )
                 }
-                Spacer(Modifier.height(6.dp))
-                Row(
+                FlatDropdownSelector(
+                    options = rpeOptions,
+                    selected = selectedRpe,
+                    onSelect = { selectedRpe = it },
+                    prefix = "RPE",
+                    testTagName = "analysis_rpe_dropdown",
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    (6..10).forEach { r ->
-                        val active = selectedRpe == r
-                        Surface(
-                            onClick = { selectedRpe = r },
-                            modifier = Modifier.weight(1f).height(48.dp),
-                            shape = RoundedCornerShape(4.dp),
-                            color = if (active) colors.accent else colors.surface2,
-                            border = BorderStroke(1.dp, if (active) colors.accent else colors.line),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text("$r", style = MaterialTheme.typography.labelLarge, color = if (active) colors.onAccent else colors.ink)
-                            }
-                        }
-                    }
-                }
+                )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = notes,

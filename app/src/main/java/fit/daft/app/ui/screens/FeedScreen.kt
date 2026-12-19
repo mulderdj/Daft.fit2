@@ -35,14 +35,11 @@ import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -75,8 +72,11 @@ import fit.daft.app.nostr.NostrIdentityState
 import fit.daft.app.ui.TrainingOverviewState
 import fit.daft.app.ui.components.DaftCard
 import fit.daft.app.ui.components.FlatActionButton
+import fit.daft.app.ui.components.FlatActionDropdown
 import fit.daft.app.ui.components.FlatKpiGrid
 import fit.daft.app.ui.components.FlatKpiItem
+import fit.daft.app.ui.components.FlatMenuAction
+import fit.daft.app.ui.components.FlatSegmentedControl
 import fit.daft.app.ui.components.formatDuration
 import fit.daft.app.ui.components.formatMinutesShort
 import fit.daft.app.ui.theme.LocalDaftColors
@@ -147,39 +147,52 @@ fun FeedScreen(
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Top Utility Row: My Log / Following switcher + Import & Settings
+            // Top Utility Bar: My Log / Following segmented rail + contextual Import or Nostr Relay menu
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    FlatSegmentedControl(
+                        options = listOf(
+                            0 to "MY LOG (${overview.rides.size})",
+                            1 to "FOLLOWING (${nostrFeed.size})",
+                        ),
+                        selected = feedTab,
+                        onSelect = { feedTab = it },
+                        tagPrefix = "feed_tab",
+                        compact = true,
+                        fillWidth = true,
                         modifier = Modifier.weight(1f),
-                    ) {
-                        FeedTabChip(
-                            label = "MY LOG (${overview.rides.size})",
-                            selected = feedTab == 0,
-                            onClick = { feedTab = 0 },
-                            modifier = Modifier.weight(1f).testTag("feed_tab_mine"),
+                    )
+                    if (feedTab == 0) {
+                        FlatActionButton(
+                            label = "IMPORT",
+                            icon = Icons.Default.FileOpen,
+                            onClick = { importRideLauncher.launch(arrayOf("*/*")) },
+                            modifier = Modifier.testTag("import_ride_file_button"),
                         )
-                        FeedTabChip(
-                            label = "FOLLOWING (${nostrFeed.size})",
-                            selected = feedTab == 1,
-                            onClick = { feedTab = 1 },
-                            modifier = Modifier.weight(1f).testTag("feed_tab_following"),
+                    } else {
+                        FlatActionDropdown(
+                            label = "RELAY",
+                            leadingIcon = Icons.Default.Refresh,
+                            actions = listOf(
+                                FlatMenuAction(
+                                    label = if (nostrIdentity.isRefreshingFeed) "Refreshing…" else "Refresh Feed",
+                                    icon = Icons.Default.Refresh,
+                                    enabled = !nostrIdentity.isRefreshingFeed,
+                                    highlighted = true,
+                                    onClick = onRefreshFollowing,
+                                ),
+                                FlatMenuAction(
+                                    label = "Follow Rider npub",
+                                    icon = Icons.Default.PersonAdd,
+                                    onClick = { showFollowDialog = true },
+                                ),
+                            ),
+                            testTagName = "feed_nostr_actions_dropdown",
                         )
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    IconButton(
-                        onClick = { importRideLauncher.launch(arrayOf("*/*")) },
-                        modifier = Modifier.testTag("import_ride_file_button"),
-                    ) {
-                        Icon(Icons.Default.FileOpen, contentDescription = stringResource(R.string.cd_import), tint = colors.accent)
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.cd_settings), tint = colors.ink)
                     }
                 }
             }
@@ -311,34 +324,13 @@ fun FeedScreen(
                 // Following Feed (Nostr Relays)
                 item {
                     DaftCard(accentBarColor = colors.accent) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("NOSTR FOLLOWING // RELAY FEED", style = MaterialTheme.typography.labelSmall, color = colors.muted)
-                                Text(
-                                    text = nostrIdentity.lastStatus ?: "${nostrFollows.size} riders followed · live wss:// relays",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.ink,
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                IconButton(
-                                    onClick = { showFollowDialog = true },
-                                    modifier = Modifier.testTag("add_nostr_follow_button"),
-                                ) {
-                                    Icon(Icons.Default.PersonAdd, contentDescription = "Follow rider npub", tint = colors.accent)
-                                }
-                                IconButton(
-                                    onClick = onRefreshFollowing,
-                                    enabled = !nostrIdentity.isRefreshingFeed,
-                                    modifier = Modifier.testTag("refresh_nostr_feed_button"),
-                                ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.cd_refresh), tint = colors.ink)
-                                }
-                            }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text("NOSTR FOLLOWING // RELAY FEED", style = MaterialTheme.typography.labelSmall, color = colors.muted)
+                            Text(
+                                text = nostrIdentity.lastStatus ?: "${nostrFollows.size} riders followed · live wss:// relays",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.ink,
+                            )
                         }
                         if (nostrFollows.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
@@ -510,36 +502,6 @@ private fun SportFilterBar(
                 color = colors.accent,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun FeedTabChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalDaftColors.current
-    val shadeStyle = LocalShadeStyle.current
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(48.dp),
-        shape = RoundedCornerShape(2.dp),
-        color = if (selected) colors.ink else colors.surface,
-        border = BorderStroke(
-            width = if (shadeStyle == ShadeStyle.HARD) 1.5.dp else 1.dp,
-            color = if (selected) colors.ink else if (shadeStyle == ShadeStyle.HARD) colors.borderStrong else colors.line,
-        ),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (selected) colors.inkInverse else colors.ink,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             )
         }
     }

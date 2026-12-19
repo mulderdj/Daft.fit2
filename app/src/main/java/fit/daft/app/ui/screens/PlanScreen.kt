@@ -32,13 +32,10 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -68,6 +65,11 @@ import fit.daft.app.domain.WorkoutLibrary
 import fit.daft.app.domain.WorkoutStep
 import fit.daft.app.ui.TrainingOverviewState
 import fit.daft.app.ui.components.DaftCard
+import fit.daft.app.ui.components.FlatActionButton
+import fit.daft.app.ui.components.FlatActionDropdown
+import fit.daft.app.ui.components.FlatDropdownSelector
+import fit.daft.app.ui.components.FlatMenuAction
+import fit.daft.app.ui.components.FlatSegmentedControl
 import fit.daft.app.ui.components.SectionHeader
 import fit.daft.app.ui.components.WorkoutProfileCanvas
 import fit.daft.app.ui.components.formatDuration
@@ -144,33 +146,43 @@ fun PlanScreen(
         item {
             SectionHeader(
                 title = "Plan & Library",
-                subtitle = "${allWorkouts.size} workouts & test protocols · ${overview.plannedWorkouts.count { it.completedRideId == null }} scheduled",
+                subtitle = "${allWorkouts.size} workouts & protocols · ${overview.plannedWorkouts.count { it.completedRideId == null }} scheduled",
                 trailing = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (intervalsConnected) {
-                            IconButton(
-                                onClick = onSyncIntervals,
-                                enabled = !isSyncing,
-                                modifier = Modifier.testTag("plan_sync_intervals_button"),
-                            ) {
-                                Icon(Icons.Default.Sync, contentDescription = stringResource(R.string.cd_sync), tint = colors.accent)
-                            }
-                        }
-                        IconButton(
-                            onClick = { importZwoLauncher.launch(arrayOf("application/xml", "text/xml", "*/*")) },
-                            modifier = Modifier.testTag("plan_import_zwo_button"),
-                        ) {
-                            Icon(Icons.Default.FileOpen, contentDescription = stringResource(R.string.cd_import), tint = colors.ink)
-                        }
-                        IconButton(
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FlatActionButton(
+                            label = "NEW",
+                            icon = Icons.Default.Add,
+                            accentActive = true,
                             onClick = { showCreateDialog = true },
                             modifier = Modifier.testTag("create_workout_button"),
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.cd_add), tint = colors.accent)
-                        }
-                        IconButton(onClick = onOpenSettings) {
-                            Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.cd_settings), tint = colors.ink)
-                        }
+                        )
+                        FlatActionDropdown(
+                            label = "MORE",
+                            actions = buildList {
+                                add(
+                                    FlatMenuAction(
+                                        label = "Import .ZWO File",
+                                        icon = Icons.Default.FileOpen,
+                                        onClick = { importZwoLauncher.launch(arrayOf("application/xml", "text/xml", "*/*")) },
+                                    ),
+                                )
+                                if (intervalsConnected) {
+                                    add(
+                                        FlatMenuAction(
+                                            label = if (isSyncing) "Syncing Intervals…" else "Sync Intervals.icu",
+                                            icon = Icons.Default.Sync,
+                                            enabled = !isSyncing,
+                                            highlighted = true,
+                                            onClick = onSyncIntervals,
+                                        ),
+                                    )
+                                }
+                            },
+                            testTagName = "plan_more_actions_dropdown",
+                        )
                     }
                 },
             )
@@ -178,23 +190,16 @@ fun PlanScreen(
 
         // Segmented switcher: Library vs Calendar
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                PlanModeChip(
-                    label = "WORKOUT LIBRARY",
-                    selected = activeTab == 0,
-                    onClick = { activeTab = 0 },
-                    modifier = Modifier.weight(1f).testTag("plan_tab_library"),
-                )
-                PlanModeChip(
-                    label = "CALENDAR",
-                    selected = activeTab == 1,
-                    onClick = { activeTab = 1 },
-                    modifier = Modifier.weight(1f).testTag("plan_tab_calendar"),
-                )
-            }
+            FlatSegmentedControl(
+                options = listOf(
+                    0 to "WORKOUT LIBRARY",
+                    1 to "CALENDAR",
+                ),
+                selected = activeTab,
+                onSelect = { activeTab = it },
+                tagPrefix = "plan_tab",
+                fillWidth = true,
+            )
         }
 
         if (activeTab == 1) {
@@ -394,82 +399,40 @@ fun PlanScreen(
                 }
             }
         } else {
-            // Sport filter row (All / Cycling / Running)
+            // Unified Sport + Category dropdown filter bar + monospace match counter
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    listOf("All", "Cycling", "Running").forEach { sp ->
-                        val sel = sp == selectedSportFilter
-                        Surface(
-                            onClick = { selectedSportFilter = sp },
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("plan_sport_filter_$sp"),
-                            shape = RoundedCornerShape(4.dp),
-                            color = if (sel) colors.accent else colors.surface,
-                            border = BorderStroke(1.dp, if (sel) colors.accent else colors.line),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = sp.uppercase(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (sel) colors.onAccent else colors.ink,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Sport filter row (All / Cycling / Running)
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    listOf("All", "Cycling", "Running").forEach { sp ->
-                        val sel = sp == selectedSportFilter
-                        Surface(
-                            onClick = { selectedSportFilter = sp },
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("plan_sport_filter_$sp"),
-                            shape = RoundedCornerShape(4.dp),
-                            color = if (sel) colors.accent else colors.surface,
-                            border = BorderStroke(1.dp, if (sel) colors.accent else colors.line),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = sp.uppercase(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (sel) colors.onAccent else colors.ink,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Category filter chips
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    WorkoutLibrary.categories.forEach { cat ->
-                        val sel = cat == selectedCategory
-                        FilterChip(
-                            selected = sel,
-                            onClick = { selectedCategory = cat },
-                            label = { Text(cat.uppercase(), style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.height(48.dp).testTag("category_chip_$cat"),
-                            shape = RoundedCornerShape(4.dp),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = colors.accent,
-                                selectedLabelColor = colors.onAccent,
-                                containerColor = colors.surface,
-                                labelColor = colors.ink,
-                            ),
+                    FlatDropdownSelector(
+                        options = listOf("All" to "All", "Cycling" to "Cycling", "Running" to "Running"),
+                        selected = selectedSportFilter,
+                        onSelect = { selectedSportFilter = it },
+                        prefix = "SPORT",
+                        testTagName = "plan_sport_dropdown",
+                        modifier = Modifier.weight(1f),
+                    )
+                    FlatDropdownSelector(
+                        options = WorkoutLibrary.categories.map { it to it },
+                        selected = selectedCategory,
+                        onSelect = { selectedCategory = it },
+                        prefix = "TYPE",
+                        testTagName = "plan_category_dropdown",
+                        modifier = Modifier.weight(1.15f),
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(2.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.line),
+                    ) {
+                        Text(
+                            text = "%02d".format(filteredWorkouts.size),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.accent,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp),
                         )
                     }
                 }
@@ -513,31 +476,6 @@ fun PlanScreen(
                 showCreateDialog = false
             },
         )
-    }
-}
-
-@Composable
-private fun PlanModeChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalDaftColors.current
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(48.dp),
-        shape = RoundedCornerShape(4.dp),
-        color = if (selected) colors.accent else colors.surface,
-        border = BorderStroke(1.dp, if (selected) colors.accent else colors.line),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (selected) colors.onAccent else colors.ink,
-            )
-        }
     }
 }
 

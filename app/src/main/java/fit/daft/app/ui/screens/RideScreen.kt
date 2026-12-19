@@ -102,10 +102,14 @@ import fit.daft.app.ui.LiveRideState
 import fit.daft.app.ui.TrainingOverviewState
 import fit.daft.app.ui.WatchStatus
 import fit.daft.app.ui.components.DaftCard
+import fit.daft.app.ui.components.FlatDropdownSelector
+import fit.daft.app.ui.components.FlatSegmentedControl
 import fit.daft.app.ui.components.LiveRideTelemetryCanvas
 import fit.daft.app.ui.components.MetricTile
 import fit.daft.app.ui.components.WorkoutProfileCanvas
 import fit.daft.app.ui.components.ZoneDistributionBar
+import fit.daft.app.ui.components.flatShadeBorder
+import fit.daft.app.ui.components.flatShadeShadow
 import fit.daft.app.ui.components.formatDuration
 import fit.daft.app.ui.theme.LocalDaftColors
 import kotlin.math.roundToInt
@@ -157,6 +161,7 @@ fun RideScreen(
     val isRunning = ride.sportType.isRunning
     var rideTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Ride, 1 = Big Numbers, 2 = Analytics
     var showTrainerPanel by rememberSaveable { mutableStateOf(false) }
+    var showSetupSheet by remember { mutableStateOf(false) }
     var showTileStudio by remember { mutableStateOf(false) }
     var showBeaconDialog by remember { mutableStateOf(false) }
     var use3sPower by rememberSaveable { mutableStateOf(true) }
@@ -233,86 +238,71 @@ fun RideScreen(
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Slim DAFT.fit connections header
+            // Single Compact Cockpit Control Bar: [Sport ▾] [RIDE | BIG | STATS] [SETUP]
             item {
-                RideConnectionsHeader(
-                    riderName = overview.profile.name,
-                    ftp = ftp,
-                    ble = ble,
-                    simEnabled = ride.simulatorEnabled,
-                    trainerPanelOpen = showTrainerPanel,
-                    onToggleTrainerPanel = { showTrainerPanel = !showTrainerPanel },
-                    onToggleSim = onToggleSim,
-                    onOpenSettings = onOpenSettings,
-                )
-            }
+                val activeControlsCount = listOf(
+                    gps.enabled,
+                    liveBeacon.active,
+                    ride.simulatorEnabled,
+                    showTrainerPanel,
+                    phoneLinkActive,
+                ).count { it }
 
-            // Multi-Sport Selector (RIDE | RUN | TREAD) + Active Gear Pill
-            item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SportType.entries.forEach { sport ->
-                        val selected = ride.sportType == sport
-                        Surface(
-                            onClick = { onSelectSport(sport) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("sport_switch_${sport.name.lowercase()}"),
-                            shape = RoundedCornerShape(4.dp),
-                            color = if (selected) colors.accent else colors.surface,
-                            border = BorderStroke(1.dp, if (selected) colors.accent else colors.line),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                                modifier = Modifier.padding(horizontal = 6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (sport.isRunning) Icons.Default.DirectionsRun else Icons.Default.DirectionsBike,
-                                    contentDescription = stringResource(R.string.cd_sport_switch),
-                                    tint = if (selected) colors.onAccent else colors.muted,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = sport.shortLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) colors.onAccent else colors.ink,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
+                    FlatDropdownSelector(
+                        options = SportType.entries.map { it to it.shortLabel },
+                        selected = ride.sportType,
+                        onSelect = onSelectSport,
+                        leadingIcon = if (isRunning) Icons.Default.DirectionsRun else Icons.Default.DirectionsBike,
+                        testTagName = "sport_dropdown_selector",
+                        modifier = Modifier.weight(1.05f),
+                    )
 
-                    if (sportGear.isNotEmpty()) {
-                        Surface(
-                            onClick = {
-                                val curIdx = sportGear.indexOfFirst { it.id == selectedGear?.id }
-                                val nextGear = sportGear[(curIdx + 1) % sportGear.size]
-                                onSelectGear(nextGear.id)
-                            },
-                            modifier = Modifier
-                                .weight(1.25f)
-                                .height(48.dp)
-                                .testTag("active_gear_pill"),
-                            shape = RoundedCornerShape(4.dp),
-                            color = colors.surface,
-                            border = BorderStroke(1.dp, colors.line),
+                    FlatSegmentedControl(
+                        options = listOf(
+                            0 to if (isRunning) "RUN" else "RIDE",
+                            1 to "BIG",
+                            2 to "STATS",
+                        ),
+                        selected = rideTab,
+                        onSelect = { rideTab = it },
+                        tagPrefix = "ride_subtab",
+                        compact = true,
+                        fillWidth = true,
+                        modifier = Modifier.weight(1.55f),
+                    )
+
+                    Surface(
+                        onClick = { showSetupSheet = true },
+                        modifier = Modifier
+                            .height(48.dp)
+                            .flatShadeShadow(cornerRadius = 2.dp, offsetDp = 2.dp)
+                            .testTag("open_ride_setup_sheet"),
+                        shape = RoundedCornerShape(2.dp),
+                        color = if (activeControlsCount > 0) colors.ink else colors.surface,
+                        border = flatShadeBorder(if (activeControlsCount > 0) colors.ink else null),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 8.dp),
-                            ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = "Ride setup and controls",
+                                tint = if (activeControlsCount > 0) colors.inkInverse else colors.ink,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            if (activeControlsCount > 0) {
                                 Text(
-                                    text = selectedGear?.name ?: "Gear",
+                                    text = "$activeControlsCount",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    color = colors.accent,
+                                    fontWeight = FontWeight.Bold,
                                 )
                             }
                         }
@@ -320,121 +310,49 @@ fun RideScreen(
                 }
             }
 
-            // Outdoor GPS, Voice Cues, Live Beacon & PhoneLink LAN quick status strip
+            // Active-Only Compact Telemetry Status Strip (zero clutter when idle)
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                val activeBadges = buildList {
+                    if (selectedGear != null) add("GEAR // ${selectedGear.name.uppercase()}")
+                    if (gps.enabled) {
+                        val gpsTxt = if (gps.hasFix) {
+                            "GPS FIX" + if (gps.elevationGainM > 0) " ▲${gps.elevationGainM}M" else ""
+                        } else "GPS…"
+                        add(gpsTxt)
+                    }
+                    if (liveBeacon.active) add("BEACON LIVE")
+                    if (!ttsEnabled) add("MUTED")
+                    if (phoneLinkActive) add("LAN")
+                }
+                if (activeBadges.isNotEmpty()) {
                     Surface(
-                        onClick = ::handleGpsToggle,
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("gps_toggle_chip"),
-                        shape = RoundedCornerShape(4.dp),
-                        color = if (gps.enabled) colors.good.copy(alpha = 0.16f) else colors.surface,
-                        border = BorderStroke(1.dp, if (gps.enabled) colors.good else colors.line),
+                        onClick = { showSetupSheet = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("active_status_strip"),
+                        shape = RoundedCornerShape(2.dp),
+                        color = colors.recessed,
+                        border = BorderStroke(1.dp, colors.line),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
                         ) {
-                            Icon(
-                                imageVector = if (gps.enabled) Icons.Default.GpsFixed else Icons.Default.GpsOff,
-                                contentDescription = stringResource(R.string.cd_gps),
-                                tint = if (gps.enabled) colors.good else colors.muted,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
                             Text(
-                                text = when {
-                                    gps.enabled && gps.hasFix -> "GPS" + if (gps.elevationGainM > 0) " ▲${gps.elevationGainM}m" else " FIX"
-                                    gps.enabled -> "GPS…"
-                                    else -> "GPS"
-                                },
+                                text = activeBadges.joinToString("  ·  "),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (gps.enabled) colors.good else colors.muted,
+                                color = colors.muted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
-                        }
-                    }
-
-                    Surface(
-                        onClick = { onToggleTts(!ttsEnabled) },
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("tts_toggle_chip"),
-                        shape = RoundedCornerShape(4.dp),
-                        color = if (ttsEnabled) colors.accent.copy(alpha = 0.14f) else colors.surface,
-                        border = BorderStroke(1.dp, if (ttsEnabled) colors.accent else colors.line),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (ttsEnabled) Icons.Default.RecordVoiceOver else Icons.Default.VoiceOverOff,
-                                contentDescription = stringResource(R.string.cd_tts),
-                                tint = if (ttsEnabled) colors.accent else colors.muted,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
                             Text(
-                                text = if (ttsEnabled) "VOICE" else "MUTE",
+                                text = "SETUP",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (ttsEnabled) colors.accent else colors.muted,
-                                maxLines = 1,
+                                color = colors.accent,
+                                fontWeight = FontWeight.Bold,
                             )
-                        }
-                    }
-
-                    Surface(
-                        onClick = { showBeaconDialog = true },
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("live_beacon_chip"),
-                        shape = RoundedCornerShape(4.dp),
-                        color = if (liveBeacon.active) colors.good.copy(alpha = 0.18f) else colors.surface,
-                        border = BorderStroke(1.dp, if (liveBeacon.active) colors.good else colors.line),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.WifiTethering,
-                                contentDescription = stringResource(R.string.cd_beacon),
-                                tint = if (liveBeacon.active) colors.good else colors.muted,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = if (liveBeacon.active) "LIVE" else "BEACON",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (liveBeacon.active) colors.good else colors.muted,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-
-                    if (phoneLinkActive) {
-                        Surface(
-                            onClick = onOpenSettings,
-                            modifier = Modifier.height(48.dp).testTag("phonelink_active_chip"),
-                            shape = RoundedCornerShape(4.dp),
-                            color = colors.good.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, colors.good),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    text = "LAN",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.good,
-                                )
-                            }
                         }
                     }
                 }
@@ -444,7 +362,7 @@ fun RideScreen(
             if (ride.signalStale) {
                 item {
                     Surface(
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(2.dp),
                         color = colors.warn.copy(alpha = 0.16f),
                         border = BorderStroke(1.dp, colors.warn),
                         modifier = Modifier.fillMaxWidth().testTag("stale_signal_banner"),
@@ -503,56 +421,6 @@ fun RideScreen(
                         onMove = if (ride.activePlanId != null) onMoveWorkout else null,
                         onDismiss = onDismissReadiness,
                     )
-                }
-            }
-
-            // Ride screen mode switcher (Ride / Big Numbers / Analytics + Tile Studio button)
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    listOf(if (isRunning) "Run" else "Ride", "Big", "Stats").forEachIndexed { idx, label ->
-                        val selected = rideTab == idx
-                        Surface(
-                            onClick = { rideTab = idx },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("ride_subtab_$idx"),
-                            shape = RoundedCornerShape(4.dp),
-                            color = if (selected) colors.accent else colors.surface,
-                            border = BorderStroke(1.dp, if (selected) colors.accent else colors.line),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = label.uppercase(),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (selected) colors.onAccent else colors.ink,
-                                )
-                            }
-                        }
-                    }
-                    Surface(
-                        onClick = { showTileStudio = true },
-                        modifier = Modifier.height(48.dp).testTag("open_tile_studio_button"),
-                        shape = RoundedCornerShape(4.dp),
-                        color = colors.surface,
-                        border = BorderStroke(1.dp, colors.line),
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DashboardCustomize,
-                                contentDescription = stringResource(R.string.cd_tile_studio),
-                                tint = colors.accent,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
                 }
             }
 
@@ -856,6 +724,32 @@ fun RideScreen(
         )
     }
 
+    if (showSetupSheet) {
+        RideSetupBottomSheet(
+            riderName = overview.profile.name,
+            ftp = ftp,
+            isRunning = isRunning,
+            ble = ble,
+            gps = gps,
+            liveBeacon = liveBeacon,
+            simEnabled = ride.simulatorEnabled,
+            ttsEnabled = ttsEnabled,
+            phoneLinkActive = phoneLinkActive,
+            trainerPanelOpen = showTrainerPanel,
+            sportGear = sportGear,
+            selectedGear = selectedGear,
+            onSelectGear = onSelectGear,
+            onToggleSim = onToggleSim,
+            onToggleGps = ::handleGpsToggle,
+            onToggleTts = { onToggleTts(!ttsEnabled) },
+            onToggleTrainerPanel = { showTrainerPanel = !showTrainerPanel },
+            onOpenBeaconDialog = { showBeaconDialog = true },
+            onOpenTileStudio = { showTileStudio = true },
+            onOpenSettings = onOpenSettings,
+            onDismiss = { showSetupSheet = false },
+        )
+    }
+
     if (showTileStudio) {
         TileStudioDialog(
             sport = ride.sportType,
@@ -886,104 +780,6 @@ fun RideScreen(
             },
             onDismiss = { showBeaconDialog = false },
         )
-    }
-}
-
-@Composable
-private fun RideConnectionsHeader(
-    riderName: String,
-    ftp: Int,
-    ble: BleConnectionState,
-    simEnabled: Boolean,
-    trainerPanelOpen: Boolean,
-    onToggleTrainerPanel: () -> Unit,
-    onToggleSim: () -> Unit,
-    onOpenSettings: () -> Unit,
-) {
-    val colors = LocalDaftColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.weight(1f),
-        ) {
-            Image(
-                painter = painterResource(id = R.drawable.daft_brand_mark),
-                contentDescription = stringResource(R.string.cd_daft_mark),
-                modifier = Modifier.size(32.dp).clip(RoundedCornerShape(4.dp)),
-            )
-            Column {
-                Text(
-                    text = riderName,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "FTP $ftp W",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.accent,
-                )
-            }
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            // Sim Badge Toggle
-            Surface(
-                onClick = onToggleSim,
-                modifier = Modifier.minimumInteractiveComponentSize().testTag("sim_toggle_chip"),
-                shape = RoundedCornerShape(4.dp),
-                color = if (simEnabled) colors.warn.copy(alpha = 0.2f) else colors.surface,
-                border = BorderStroke(1.dp, if (simEnabled) colors.warn else colors.line),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        Icons.Default.Bolt,
-                        contentDescription = stringResource(R.string.cd_simulator),
-                        tint = if (simEnabled) colors.warn else colors.muted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = if (simEnabled) "SIM ON" else "SIM",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (simEnabled) colors.warn else colors.muted,
-                    )
-                }
-            }
-
-            IconButton(
-                onClick = onToggleTrainerPanel,
-                modifier = Modifier.testTag("trainer_mode_button"),
-            ) {
-                Icon(
-                    imageVector = if (ble.trainerConnected) Icons.Default.BluetoothConnected else Icons.Default.Tune,
-                    contentDescription = stringResource(R.string.cd_trainer),
-                    tint = if (ble.trainerConnected || trainerPanelOpen) colors.accent else colors.muted,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-
-            IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier.testTag("open_settings_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Settings,
-                    contentDescription = stringResource(R.string.cd_settings),
-                    tint = colors.ink,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-        }
     }
 }
 

@@ -14,8 +14,8 @@ android {
         applicationId = "com.aistudio.daftfit.kxrqvn"
         minSdk = 26
         targetSdk = 36
-        versionCode = 203
-        versionName = "0.2.3"
+        versionCode = 204
+        versionName = "0.2.4"
     }
 
     signingConfigs {

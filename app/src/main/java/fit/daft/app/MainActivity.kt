@@ -27,15 +27,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.filled.BluetoothConnected
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DirectionsBike
 import androidx.compose.material.icons.filled.DynamicFeed
 import androidx.compose.material.icons.filled.FiberManualRecord
-import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -245,18 +246,12 @@ fun DaftAppRoot(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 if (isTopLevel) {
+                    val anyBleConnected = ble.trainerConnected || ble.auxConnected || ble.hrConnected
                     FlatShadeBrandTopBar(
                         activeTab = activeTabLabel,
-                        themeMode = overview.profile.themeMode,
-                        shadeStyle = overview.profile.shadeStyle,
-                        onToggleTheme = {
-                            val next = if (overview.profile.themeMode == ThemeMode.DARK) ThemeMode.LIGHT else ThemeMode.DARK
-                            vm.updateThemeMode(next)
-                        },
-                        onToggleShade = {
-                            val next = if (overview.profile.shadeStyle == ShadeStyle.SWISS) ShadeStyle.HARD else ShadeStyle.SWISS
-                            vm.updateShadeStyle(next)
-                        },
+                        bleConnected = anyBleConnected,
+                        simEnabled = liveRide.simulatorEnabled,
+                        onOpenSettings = { navController.navigate(SettingsRoute) },
                     )
                 }
             },
@@ -606,15 +601,13 @@ private fun ActiveRideMiniBar(
 @Composable
 private fun FlatShadeBrandTopBar(
     activeTab: String,
-    themeMode: ThemeMode,
-    shadeStyle: ShadeStyle,
-    onToggleTheme: () -> Unit,
-    onToggleShade: () -> Unit,
+    bleConnected: Boolean,
+    simEnabled: Boolean,
+    onOpenSettings: () -> Unit,
 ) {
     val colors = LocalDaftColors.current
     val currentShade = LocalShadeStyle.current
     val borderColor = if (currentShade == ShadeStyle.HARD) colors.borderStrong else colors.line
-    val isDark = themeMode == ThemeMode.DARK
 
     Column(
         modifier = Modifier
@@ -625,7 +618,7 @@ private fun FlatShadeBrandTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -652,67 +645,49 @@ private fun FlatShadeBrandTopBar(
                 )
             }
 
-            // Right: Live Theme Mode & Shade Style Switchers (48.dp touch targets)
+            // Right: Optional Live Status Pill + Single Global Settings Action
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Surface(
-                    onClick = onToggleShade,
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("topbar_shade_toggle"),
-                    shape = RoundedCornerShape(2.dp),
-                    color = if (shadeStyle == ShadeStyle.HARD) colors.ink else colors.recessed,
-                    border = BorderStroke(if (currentShade == ShadeStyle.HARD) 1.5.dp else 1.dp, borderColor),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                if (bleConnected || simEnabled) {
+                    val statusColor = if (bleConnected) colors.good else colors.warn
+                    Surface(
+                        shape = RoundedCornerShape(2.dp),
+                        color = colors.recessed,
+                        border = BorderStroke(1.dp, statusColor),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Layers,
-                            contentDescription = "Toggle Swiss Tonal or Hard Shade",
-                            tint = if (shadeStyle == ShadeStyle.HARD) colors.inkInverse else colors.ink,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = shadeStyle.shortLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (shadeStyle == ShadeStyle.HARD) colors.inkInverse else colors.ink,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (bleConnected) Icons.Default.BluetoothConnected else Icons.Default.Bolt,
+                                contentDescription = null,
+                                tint = statusColor,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (bleConnected) "BLE" else "SIM",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = statusColor,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 }
 
-                Surface(
-                    onClick = onToggleTheme,
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("topbar_theme_toggle"),
-                    shape = RoundedCornerShape(2.dp),
-                    color = colors.recessed,
-                    border = BorderStroke(if (currentShade == ShadeStyle.HARD) 1.5.dp else 1.dp, borderColor),
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.testTag("topbar_settings_button"),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isDark) Icons.Default.DarkMode else Icons.Default.LightMode,
-                            contentDescription = "Toggle Light or Dark mode",
-                            tint = colors.accent,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = if (isDark) "DARK" else "LIGHT",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.ink,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = stringResource(R.string.cd_settings),
+                        tint = colors.ink,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
             }
         }

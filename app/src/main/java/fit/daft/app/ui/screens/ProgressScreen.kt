@@ -1,7 +1,6 @@
 package fit.daft.app.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,19 +14,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -40,9 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import fit.daft.app.R
 import fit.daft.app.data.GearComponentEntity
 import fit.daft.app.data.GearItemEntity
 import fit.daft.app.data.decodeIntCsv
@@ -56,6 +48,7 @@ import fit.daft.app.domain.WorkoutLibrary
 import fit.daft.app.domain.ZoneAllocation
 import fit.daft.app.ui.TrainingOverviewState
 import fit.daft.app.ui.components.DaftCard
+import fit.daft.app.ui.components.FlatSegmentedControl
 import fit.daft.app.ui.components.MetricTile
 import fit.daft.app.ui.components.PmcChartCanvas
 import fit.daft.app.ui.components.PowerCurveCanvas
@@ -86,8 +79,7 @@ fun ProgressScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalDaftColors.current
-    val filters = listOf("All", "Fitness", "Power", "Health", "Model", "Gear", "Quests")
-    var selectedFilter by rememberSaveable { mutableStateOf("All") }
+    var selectedSection by rememberSaveable { mutableStateOf("FITNESS") }
     var showHealthDialog by remember { mutableStateOf(false) }
 
     val today = remember { LocalDate.now() }
@@ -126,43 +118,28 @@ fun ProgressScreen(
             SectionHeader(
                 title = "Progress",
                 subtitle = "FTP ${overview.profile.ftp} W · ${"%.2f".format(overview.profile.ftp / overview.profile.weightKg)} W/kg",
-                trailing = {
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.cd_settings), tint = colors.ink)
-                    }
-                },
             )
         }
 
-        // Filter Chips
+        // 4-Section Flat Segmented Rail (fits cleanly with zero horizontal overflow)
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                filters.forEach { f ->
-                    val sel = f == selectedFilter
-                    FilterChip(
-                        selected = sel,
-                        onClick = { selectedFilter = f },
-                        label = { Text(f.uppercase(), style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier.height(48.dp).testTag("progress_filter_$f"),
-                        shape = RoundedCornerShape(4.dp),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colors.accent,
-                            selectedLabelColor = colors.onAccent,
-                            containerColor = colors.surface,
-                            labelColor = colors.ink,
-                        ),
-                    )
-                }
-            }
+            FlatSegmentedControl(
+                options = listOf(
+                    "FITNESS" to "FITNESS",
+                    "POWER" to "POWER",
+                    "HEALTH" to "HEALTH",
+                    "GEAR" to "GEAR",
+                ),
+                selected = selectedSection,
+                onSelect = { selectedSection = it },
+                tagPrefix = "progress_tab",
+                compact = true,
+                fillWidth = true,
+            )
         }
 
-        // 1. Fitness & Form (PMC)
-        if (selectedFilter == "All" || selectedFilter == "Fitness") {
+        // 1. Fitness & Form (PMC) + Weekly Volume
+        if (selectedSection == "FITNESS") {
             item {
                 val ramp = overview.rampStatus
                 val rampColor = when (ramp?.level) {
@@ -257,8 +234,8 @@ fun ProgressScreen(
             }
         }
 
-        // 2. Power Curve & CP / W' Model
-        if (selectedFilter == "All" || selectedFilter == "Power" || selectedFilter == "Model") {
+        // 2. Power Curve & CP / W' Model + Rider Profile
+        if (selectedSection == "POWER") {
             item {
                 DaftCard(accentBarColor = colors.good) {
                     Text("90-DAY MEAN-MAXIMAL POWER & CP MODEL", style = MaterialTheme.typography.labelMedium, color = colors.muted)
@@ -371,7 +348,7 @@ fun ProgressScreen(
         }
 
         // 3. Health Trends
-        if (selectedFilter == "All" || selectedFilter == "Health") {
+        if (selectedSection == "HEALTH") {
             item {
                 val latest = overview.healthDays.firstOrNull()
                 DaftCard(accentBarColor = colors.hr) {
@@ -439,8 +416,8 @@ fun ProgressScreen(
             }
         }
 
-        // 4. Bike & Running Shoe Gear Garage
-        if (selectedFilter == "All" || selectedFilter == "Gear") {
+        // 4. Bike & Running Shoe Gear Garage + Streaks & Quests
+        if (selectedSection == "GEAR") {
             item {
                 GearGarageSection(
                     gearItems = gearItems,
@@ -454,10 +431,6 @@ fun ProgressScreen(
                     onDeleteComponent = onDeleteGearComponent,
                 )
             }
-        }
-
-        // 5. Streaks & Weekly/Monthly Training Quests
-        if (selectedFilter == "All" || selectedFilter == "Quests") {
             item {
                 QuestsSection(
                     summary = questSummary,

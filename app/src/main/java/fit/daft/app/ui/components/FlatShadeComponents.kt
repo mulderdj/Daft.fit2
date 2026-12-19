@@ -19,11 +19,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -503,7 +512,7 @@ fun FlatActionButton(
 }
 
 /**
- * Recessed 2-option or N-option flat segmented switch (used in sticky Top Bar & Settings).
+ * Recessed 2-option or N-option flat segmented switch.
  */
 @Composable
 fun <T> FlatSegmentedControl(
@@ -512,12 +521,14 @@ fun <T> FlatSegmentedControl(
     onSelect: (T) -> Unit,
     tagPrefix: String,
     compact: Boolean = false,
+    fillWidth: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalDaftColors.current
     val shadeStyle = LocalShadeStyle.current
     Row(
         modifier = modifier
+            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
             .clip(RoundedCornerShape(2.dp))
             .background(colors.recessed)
             .border(
@@ -532,12 +543,13 @@ fun <T> FlatSegmentedControl(
             val isSel = value == selected
             Box(
                 modifier = Modifier
+                    .then(if (fillWidth) Modifier.weight(1f) else Modifier)
                     .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(if (isSel) colors.ink else Color.Transparent)
                     .clickable { onSelect(value) }
-                    .testTag("${tagPrefix}_${label.lowercase()}")
-                    .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = 6.dp),
+                    .testTag("${tagPrefix}_${label.lowercase().replace(" ", "_")}")
+                    .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -546,8 +558,240 @@ fun <T> FlatSegmentedControl(
                     color = if (isSel) colors.inkInverse else colors.muted,
                     fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
     }
 }
+
+/**
+ * Compact flat-shade dropdown selector (48.dp touch target) that consolidates
+ * multi-option filter chips or mode rows into a single scannable selector.
+ */
+@Composable
+fun <T> FlatDropdownSelector(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    prefix: String? = null,
+    leadingIcon: ImageVector? = null,
+    testTagName: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalDaftColors.current
+    val shadeStyle = LocalShadeStyle.current
+    var expanded by remember { mutableStateOf(false) }
+    val selectedLabel = options.firstOrNull { it.first == selected }?.second ?: ""
+
+    Box(modifier = modifier) {
+        Surface(
+            onClick = { expanded = true },
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .flatShadeShadow(cornerRadius = 2.dp, offsetDp = 2.dp)
+                .testTag(testTagName),
+            shape = RoundedCornerShape(2.dp),
+            color = colors.surface,
+            border = flatShadeBorder(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (leadingIcon != null) {
+                        Icon(
+                            imageVector = leadingIcon,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    if (!prefix.isNullOrBlank()) {
+                        Text(
+                            text = "${prefix.uppercase()}:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted,
+                            maxLines = 1,
+                        )
+                    }
+                    Text(
+                        text = selectedLabel.uppercase(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.ink,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Default.ArrowDropDown,
+                    contentDescription = "Open selector",
+                    tint = colors.muted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier
+                .background(colors.surface)
+                .border(if (shadeStyle == ShadeStyle.HARD) 1.5.dp else 1.dp, if (shadeStyle == ShadeStyle.HARD) colors.borderStrong else colors.line),
+        ) {
+            options.forEach { (value, label) ->
+                val isSel = value == selected
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = label.uppercase(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isSel) colors.accent else colors.ink,
+                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    },
+                    trailingIcon = if (isSel) {
+                        {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Selected",
+                                tint = colors.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    } else null,
+                    onClick = {
+                        expanded = false
+                        onSelect(value)
+                    },
+                )
+            }
+        }
+    }
+}
+
+data class FlatMenuAction(
+    val label: String,
+    val icon: ImageVector? = null,
+    val enabled: Boolean = true,
+    val highlighted: Boolean = false,
+    val onClick: () -> Unit,
+)
+
+/**
+ * Compact flat-shade dropdown action menu (48.dp touch target) used to group
+ * secondary actions such as Export / Sync / Import into a single clean button.
+ */
+@Composable
+fun FlatActionDropdown(
+    label: String,
+    actions: List<FlatMenuAction>,
+    leadingIcon: ImageVector? = null,
+    accentStyle: Boolean = false,
+    fillWidth: Boolean = false,
+    testTagName: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalDaftColors.current
+    val shadeStyle = LocalShadeStyle.current
+    var expanded by remember { mutableStateOf(false) }
+
+    Box(modifier = modifier) {
+        Surface(
+            onClick = { expanded = true },
+            modifier = Modifier
+                .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+                .heightIn(min = 48.dp)
+                .flatShadeShadow(cornerRadius = 2.dp, offsetDp = 2.dp)
+                .testTag(testTagName),
+            shape = RoundedCornerShape(2.dp),
+            color = if (accentStyle) colors.accent else colors.surface,
+            border = if (accentStyle) BorderStroke(1.dp, colors.accent) else flatShadeBorder(),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                if (leadingIcon != null) {
+                    Icon(
+                        imageVector = leadingIcon,
+                        contentDescription = null,
+                        tint = if (accentStyle) colors.onAccent else colors.ink,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                    text = label.uppercase(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (accentStyle) colors.onAccent else colors.ink,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    imageVector = Icons.Default.ArrowDropDown,
+                    contentDescription = "Open actions",
+                    tint = if (accentStyle) colors.onAccent else colors.muted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier
+                .background(colors.surface)
+                .border(if (shadeStyle == ShadeStyle.HARD) 1.5.dp else 1.dp, if (shadeStyle == ShadeStyle.HARD) colors.borderStrong else colors.line),
+        ) {
+            actions.forEach { action ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = action.label.uppercase(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = when {
+                                !action.enabled -> colors.muted
+                                action.highlighted -> colors.accent
+                                else -> colors.ink
+                            },
+                            fontWeight = if (action.highlighted) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    },
+                    leadingIcon = action.icon?.let { ic ->
+                        {
+                            Icon(
+                                imageVector = ic,
+                                contentDescription = null,
+                                tint = when {
+                                    !action.enabled -> colors.muted
+                                    action.highlighted -> colors.accent
+                                    else -> colors.ink
+                                },
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    },
+                    enabled = action.enabled,
+                    onClick = {
+                        expanded = false
+                        action.onClick()
+                    },
+                )
+            }
+        }
+    }
+}
+

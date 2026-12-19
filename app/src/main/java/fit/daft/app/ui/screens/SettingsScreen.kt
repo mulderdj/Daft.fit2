@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,8 +68,8 @@ import fit.daft.app.sync.ConnectorStatusState
 import fit.daft.app.sync.GarminConnectorState
 import fit.daft.app.sync.HealthConnectState
 import fit.daft.app.ui.components.DaftCard
+import fit.daft.app.ui.components.FlatSegmentedControl
 import fit.daft.app.ui.components.flatShadeBorder
-import fit.daft.app.ui.components.flatShadeShadow
 import fit.daft.app.ui.theme.LocalDaftColors
 import fit.daft.app.ui.theme.daftColorsFor
 
@@ -125,6 +126,7 @@ fun SettingsScreen(
 ) {
     val colors = LocalDaftColors.current
     val context = LocalContext.current
+    var selectedCategory by rememberSaveable { mutableStateOf("STYLE") }
 
     var nameInput by remember(profile.name) { mutableStateOf(profile.name) }
     var ftpInput by remember(profile.ftp) { mutableStateOf(profile.ftp.toString()) }
@@ -184,79 +186,166 @@ fun SettingsScreen(
                 }
                 Column {
                     Text("Settings", style = MaterialTheme.typography.headlineLarge, color = colors.ink)
-                    Text("Local-first · OAuth sync · Nostr relays · PhoneLink", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+                    Text("Appearance · Profile · Sensors · Sync · Backup", style = MaterialTheme.typography.labelMedium, color = colors.muted)
                 }
             }
         }
 
-        // Connected Services (Strava & Intervals.icu OAuth)
+        // Category Selector Rail (defaults to STYLE so Theme & Shade toggles are 1 tap away)
         item {
-            ConnectedServicesCard(
-                connectors = connectors,
-                onSaveStravaCredentials = onSaveStravaCredentials,
-                onConnectStrava = onConnectStrava,
-                onSyncStrava = onSyncStrava,
-                onDisconnectStrava = onDisconnectStrava,
-                onSaveIntervalsCredentials = onSaveIntervalsCredentials,
-                onConnectIntervals = onConnectIntervals,
-                onSyncIntervals = onSyncIntervals,
-                onDisconnectIntervals = onDisconnectIntervals,
+            FlatSegmentedControl(
+                options = listOf(
+                    "STYLE" to "STYLE",
+                    "PROFILE" to "PROFILE",
+                    "BLE" to "BLE",
+                    "SYNC" to "SYNC",
+                    "BACKUP" to "BACKUP",
+                ),
+                selected = selectedCategory,
+                onSelect = { selectedCategory = it },
+                tagPrefix = "settings_category",
+                compact = true,
+                fillWidth = true,
             )
         }
 
-        // Android Health Connect & Garmin Connect (PKCE OAuth + FIT/JSON Import)
-        item {
-            HealthConnectAndGarminCard(
-                healthConnect = healthConnect,
-                garmin = garmin,
-                onRefreshHealthConnect = onRefreshHealthConnect,
-                onSyncHealthConnect = onSyncHealthConnect,
-                onSaveGarminCredentials = onSaveGarminCredentials,
-                onConnectGarmin = onConnectGarmin,
-                onDisconnectGarmin = onDisconnectGarmin,
-                onImportGarminFile = onImportGarminFile,
-            )
+        // 1. APPEARANCE & DISPLAY (Default first category)
+        if (selectedCategory == "STYLE") {
+            item {
+                DaftCard(accentBarColor = colors.accent) {
+                    Text("THEME MODE", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+                    Spacer(Modifier.height(8.dp))
+                    FlatSegmentedControl(
+                        options = ThemeMode.entries.map { it to it.label },
+                        selected = profile.themeMode,
+                        onSelect = onThemeModeChange,
+                        tagPrefix = "theme_mode",
+                        fillWidth = true,
+                    )
+
+                    Spacer(Modifier.height(14.dp))
+                    Text("SHADE STYLE", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Swiss Tonal uses crisp hairline borders; Hard Shade adds 1.5dp strong borders and 0px-blur offset shadows.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.muted,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FlatSegmentedControl(
+                        options = ShadeStyle.entries.map { it to it.label },
+                        selected = profile.shadeStyle,
+                        onSelect = onShadeStyleChange,
+                        tagPrefix = "shade_style",
+                        fillWidth = true,
+                    )
+
+                    Spacer(Modifier.height(14.dp))
+                    Text("PALETTE", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        DaftPalette.entries.forEach { pal ->
+                            val preview = daftColorsFor(profile.themeMode, pal)
+                            val sel = profile.palette == pal
+                            Surface(
+                                onClick = { onPaletteChange(pal) },
+                                modifier = Modifier.fillMaxWidth().height(52.dp).testTag("palette_${pal.name}"),
+                                shape = RoundedCornerShape(2.dp),
+                                color = colors.recessed,
+                                border = if (sel) BorderStroke(2.dp, colors.accent) else flatShadeBorder(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Box(Modifier.size(16.dp).background(preview.bg, RoundedCornerShape(2.dp)))
+                                            Box(Modifier.size(16.dp).background(preview.surface, RoundedCornerShape(2.dp)))
+                                            Box(Modifier.size(16.dp).background(preview.accent, RoundedCornerShape(2.dp)))
+                                            Box(Modifier.size(16.dp).background(preview.good, RoundedCornerShape(2.dp)))
+                                        }
+                                        Text(pal.label, style = MaterialTheme.typography.titleMedium, color = colors.ink)
+                                    }
+                                    if (sel) {
+                                        Icon(Icons.Default.Check, contentDescription = "Selected", tint = colors.accent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        // Zero-Permission Local Sync & Backup Folder (SAF)
-        item {
-            SafBackupFolderCard(
-                backupFolderUri = profile.backupFolderUri.orEmpty(),
-                onPickFolder = onPickBackupFolder,
-                onBackupNow = onBackupNowSaf,
-                onClearFolder = onClearBackupFolder,
-            )
+        // 4. SYNC (Strava, Intervals.icu, Health Connect, Garmin, PhoneLink)
+        if (selectedCategory == "SYNC") {
+            item {
+                ConnectedServicesCard(
+                    connectors = connectors,
+                    onSaveStravaCredentials = onSaveStravaCredentials,
+                    onConnectStrava = onConnectStrava,
+                    onSyncStrava = onSyncStrava,
+                    onDisconnectStrava = onDisconnectStrava,
+                    onSaveIntervalsCredentials = onSaveIntervalsCredentials,
+                    onConnectIntervals = onConnectIntervals,
+                    onSyncIntervals = onSyncIntervals,
+                    onDisconnectIntervals = onDisconnectIntervals,
+                )
+            }
+            item {
+                HealthConnectAndGarminCard(
+                    healthConnect = healthConnect,
+                    garmin = garmin,
+                    onRefreshHealthConnect = onRefreshHealthConnect,
+                    onSyncHealthConnect = onSyncHealthConnect,
+                    onSaveGarminCredentials = onSaveGarminCredentials,
+                    onConnectGarmin = onConnectGarmin,
+                    onDisconnectGarmin = onDisconnectGarmin,
+                    onImportGarminFile = onImportGarminFile,
+                )
+            }
+            item {
+                PhoneLinkCompanionCard(
+                    phoneLink = phoneLink,
+                    onTogglePhoneLink = onTogglePhoneLink,
+                    onCopiedToast = onShowToast,
+                )
+            }
         }
 
-        // Nostr Identity, Live Relays & Encrypted Backup
-        item {
-            NostrAndBackupCard(
-                identity = nostrIdentity,
-                relays = nostrRelays,
-                onGenerateIdentity = onGenerateNostr,
-                onImportNsec = onImportNsec,
-                onExportNsec = onExportNsec,
-                onClearIdentity = onClearNostr,
-                onAddRelay = onAddRelay,
-                onRemoveRelay = onRemoveRelay,
-                onExportEncryptedBackup = onExportEncryptedBackup,
-                onImportEncryptedBackup = onImportEncryptedBackup,
-                onPublishBackupToRelays = onPublishBackupToRelays,
-                onCopiedToast = onShowToast,
-            )
+        // 5. BACKUP (SAF Backup Folder + Nostr Identity, Relays & Encrypted Backup)
+        if (selectedCategory == "BACKUP") {
+            item {
+                SafBackupFolderCard(
+                    backupFolderUri = profile.backupFolderUri.orEmpty(),
+                    onPickFolder = onPickBackupFolder,
+                    onBackupNow = onBackupNowSaf,
+                    onClearFolder = onClearBackupFolder,
+                )
+            }
+            item {
+                NostrAndBackupCard(
+                    identity = nostrIdentity,
+                    relays = nostrRelays,
+                    onGenerateIdentity = onGenerateNostr,
+                    onImportNsec = onImportNsec,
+                    onExportNsec = onExportNsec,
+                    onClearIdentity = onClearNostr,
+                    onAddRelay = onAddRelay,
+                    onRemoveRelay = onRemoveRelay,
+                    onExportEncryptedBackup = onExportEncryptedBackup,
+                    onImportEncryptedBackup = onImportEncryptedBackup,
+                    onPublishBackupToRelays = onPublishBackupToRelays,
+                    onCopiedToast = onShowToast,
+                )
+            }
         }
 
-        // PhoneLink Wi-Fi Companion Server
-        item {
-            PhoneLinkCompanionCard(
-                phoneLink = phoneLink,
-                onTogglePhoneLink = onTogglePhoneLink,
-                onCopiedToast = onShowToast,
-            )
-        }
-
-        // Bluetooth LE Sensors (3 Concurrent Slots: Trainer/Treadmill + Aux Power/RSC/CSC + HR) & Simulator
-        item {
+        // 3. BLUETOOTH LE SENSORS & SIMULATOR
+        if (selectedCategory == "BLE") {
+            item {
             val anyConnected = ble.trainerConnected || ble.auxConnected || ble.hrConnected
             val connectedSummary = remember(ble) {
                 buildList {
@@ -386,10 +475,12 @@ fun SettingsScreen(
                     )
                 }
             }
+            }
         }
 
-        // Rider Profile
-        item {
+        // 2. RIDER PROFILE & PHYSIOLOGY
+        if (selectedCategory == "PROFILE") {
+            item {
             DaftCard {
                 Text("RIDER PROFILE & PHYSIOLOGY", style = MaterialTheme.typography.labelMedium, color = colors.muted)
                 Spacer(Modifier.height(10.dp))
@@ -508,112 +599,6 @@ fun SettingsScreen(
                     Text("SAVE RIDER PROFILE", style = MaterialTheme.typography.labelLarge)
                 }
             }
-        }
-
-        // Appearance: Theme Mode, Flat-Shade Depth Style & Palettes
-        item {
-            DaftCard {
-                Text("APPEARANCE & DISPLAY // FLAT-SHADE", style = MaterialTheme.typography.labelMedium, color = colors.muted)
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ThemeMode.entries.forEach { mode ->
-                        val sel = profile.themeMode == mode
-                        Surface(
-                            onClick = { onThemeModeChange(mode) },
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("theme_mode_${mode.name}"),
-                            shape = RoundedCornerShape(2.dp),
-                            color = if (sel) colors.ink else colors.recessed,
-                            border = BorderStroke(1.dp, if (sel) colors.ink else colors.line),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = mode.label.uppercase(),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (sel) colors.inkInverse else colors.ink,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-                Text("SHADE STYLE", style = MaterialTheme.typography.labelMedium, color = colors.muted)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Swiss Tonal uses crisp hairline borders; Hard Shade adds 1.5dp strong borders and 0px-blur offset shadows.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.muted,
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ShadeStyle.entries.forEach { style ->
-                        val sel = profile.shadeStyle == style
-                        Surface(
-                            onClick = { onShadeStyleChange(style) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .flatShadeShadow(cornerRadius = 2.dp, offsetDp = if (style == ShadeStyle.HARD) 2.dp else 0.dp)
-                                .testTag("shade_style_${style.name}"),
-                            shape = RoundedCornerShape(2.dp),
-                            color = if (sel) colors.accent else colors.recessed,
-                            border = BorderStroke(
-                                width = if (style == ShadeStyle.HARD) 1.5.dp else 1.dp,
-                                color = if (sel) colors.accent else if (style == ShadeStyle.HARD) colors.borderStrong else colors.line,
-                            ),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = style.label.uppercase(),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (sel) colors.onAccent else colors.ink,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-                Text("PALETTE", style = MaterialTheme.typography.labelMedium, color = colors.muted)
-                Spacer(Modifier.height(8.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DaftPalette.entries.forEach { pal ->
-                        val preview = daftColorsFor(profile.themeMode, pal)
-                        val sel = profile.palette == pal
-                        Surface(
-                            onClick = { onPaletteChange(pal) },
-                            modifier = Modifier.fillMaxWidth().height(52.dp).testTag("palette_${pal.name}"),
-                            shape = RoundedCornerShape(2.dp),
-                            color = colors.recessed,
-                            border = if (sel) BorderStroke(2.dp, colors.accent) else flatShadeBorder(),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Box(Modifier.size(16.dp).background(preview.bg, RoundedCornerShape(2.dp)))
-                                        Box(Modifier.size(16.dp).background(preview.surface, RoundedCornerShape(2.dp)))
-                                        Box(Modifier.size(16.dp).background(preview.accent, RoundedCornerShape(2.dp)))
-                                        Box(Modifier.size(16.dp).background(preview.good, RoundedCornerShape(2.dp)))
-                                    }
-                                    Text(pal.label, style = MaterialTheme.typography.titleMedium, color = colors.ink)
-                                }
-                                if (sel) {
-                                    Icon(Icons.Default.Check, contentDescription = "Selected", tint = colors.accent)
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
     }
